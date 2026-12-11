@@ -7,8 +7,12 @@ pub mod discovery;
 pub mod error;
 pub mod git;
 pub mod herdr;
+pub mod keys;
+pub mod lockfile;
 pub mod model;
 pub mod paths;
+pub mod rewrite;
+pub mod staging;
 
 use cli::{Cli, Commands};
 use error::{Result, ShepherdError};
@@ -48,7 +52,29 @@ pub fn run(cli: Cli) -> Result<()> {
             repo,
         } => commands::list::run(&paths, installed, available, repo.as_deref(), cli.json),
         Commands::Inspect { package } => commands::inspect::run(&paths, &package, cli.json),
-        Commands::Install { .. } => Err(ShepherdError::NotImplemented { command: "install" }),
+        Commands::Install {
+            package,
+            install_as,
+            git_ref,
+            activate,
+            no_keys,
+            dry_run,
+            skip_check,
+            yes,
+        } => commands::install::run(
+            &paths,
+            &package,
+            commands::install::InstallOptions {
+                install_as: install_as.as_deref(),
+                git_ref: git_ref.as_deref(),
+                activate,
+                no_keys,
+                dry_run,
+                skip_check,
+                yes,
+                json_output: cli.json,
+            },
+        ),
         Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
         Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
             command: "rollback",

@@ -1,6 +1,5 @@
 //! `shepherd list`: installed (lockfile) and available (configured repo cache) packages.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -140,11 +139,7 @@ pub fn list_packages(
 
 /// Load `lock.toml`, returning an empty lockfile when it does not exist.
 pub fn load_lockfile(path: &Path) -> Result<Lockfile> {
-    if !path.exists() {
-        return Ok(Lockfile::default());
-    }
-    let raw = fs::read_to_string(path)?;
-    Ok(toml::from_str(&raw)?)
+    crate::lockfile::load(path)
 }
 
 /// Issues recorded by discovery that belong to `pkg` (all issues for single-package repos).

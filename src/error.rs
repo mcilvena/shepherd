@@ -14,7 +14,9 @@ pub enum ShepherdError {
     ShippedAssetProtected { kind: String, name: String },
 
     /// Target layout or mod name already exists locally.
-    #[error("{kind} '{name}' already exists locally")]
+    #[error(
+        "{kind} '{name}' already exists locally (use --as <new-name> to install under a different name)"
+    )]
     Collision { kind: String, name: String },
 
     /// Local files differ from the recorded lockfile checksums.
@@ -106,6 +108,14 @@ pub enum ShepherdError {
         "repository '{repo}' contains multiple packages; select one with '{repo}:<pkg>' (available: {available})"
     )]
     PackageRequired { repo: String, available: String },
+
+    /// Interactive confirmation is required (capabilities or `keys.json` merge) but cannot be obtained.
+    #[error("{reason}")]
+    ConfirmationRequired { reason: String },
+
+    /// User declined an interactive confirmation prompt.
+    #[error("operation cancelled: {reason}")]
+    Cancelled { reason: String },
 
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]

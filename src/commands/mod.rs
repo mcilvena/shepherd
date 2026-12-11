@@ -1,8 +1,10 @@
 pub mod config;
 pub mod doctor;
 pub mod inspect;
+pub mod install;
 pub mod list;
 pub mod repo;
 pub mod repo_init;
+pub mod resolve;
 pub(crate) mod scratch;
 pub mod validate;
