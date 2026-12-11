@@ -270,11 +270,24 @@ fn status_reports_clean_drift_and_ignores_herdr_generated_files() {
             .and(predicate::str::contains(
                 "1 modified, 1 missing, 1 untracked",
             ))
-            .and(predicate::str::contains("modified: mods/pr-badge/main.js"))
-            .and(predicate::str::contains("missing: mods/pr-badge/helper.js"))
-            .and(predicate::str::contains(
-                "untracked: mods/pr-badge/notes.txt",
-            )),
+            .and(predicate::str::contains(format!(
+                "modified: {}",
+                Path::new("mods").join("pr-badge").join("main.js").display()
+            )))
+            .and(predicate::str::contains(format!(
+                "missing: {}",
+                Path::new("mods")
+                    .join("pr-badge")
+                    .join("helper.js")
+                    .display()
+            )))
+            .and(predicate::str::contains(format!(
+                "untracked: {}",
+                Path::new("mods")
+                    .join("pr-badge")
+                    .join("notes.txt")
+                    .display()
+            ))),
     );
 }
 
