@@ -117,6 +117,25 @@ pub enum ShepherdError {
     #[error("operation cancelled: {reason}")]
     Cancelled { reason: String },
 
+    /// Requested installed package was not found in `lock.toml`.
+    #[error("package '{package}' is not installed")]
+    PackageNotInstalled { package: String },
+
+    /// Package cannot be removed because other installed packages depend on it.
+    #[error("cannot remove '{package}': still required by {}", dependents.join(", "))]
+    StillRequired {
+        package: String,
+        dependents: Vec<String>,
+    },
+
+    /// No backup snapshot exists for the requested package rollback.
+    #[error("no backup snapshot found for '{package}'")]
+    NoBackupFound { package: String },
+
+    /// Bare installed package name matched both a layout and a mod in `lock.toml`.
+    #[error("installed package '{package}' is ambiguous; specify one of: {candidates}")]
+    AmbiguousInstalledPackage { package: String, candidates: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

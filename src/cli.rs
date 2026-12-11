@@ -128,6 +128,9 @@ pub enum Commands {
         /// Skip running `herdr-app check` before applying.
         #[arg(long)]
         skip_check: bool,
+        /// Automatically confirm capability warnings and prompts.
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
     /// Restore a package to its previous backup snapshot.
     Rollback {
