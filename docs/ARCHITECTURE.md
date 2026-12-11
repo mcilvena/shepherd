@@ -1,19 +1,19 @@
-# Shepard Architecture
+# Shepherd Architecture
 
 ## 1. Context & Goals
 
-Shepard is a Rust CLI (`shepard`) designed to let an engineering organization (~800 engineers) easily and safely install, update, remove, and share **Herdr** (`herdr-app`) layouts and mods via GitHub repositories.
+Shepherd is a Rust CLI (`shepherd`) designed to let an engineering organization (~800 engineers) easily and safely install, update, remove, and share **Herdr** (`herdr-app`) layouts and mods via GitHub repositories.
 
 Primary goals:
 1. **Zero-friction adoption**: Works with engineers' existing `git` / SSH / SSO / GHES credentials and optional `gh` CLI.
-2. **Safety by default**: Never clobber Herdr-shipped assets or local customizations; surface privileged mod capabilities before execution; validate mods before completing installs or updates.
+2. **Safety by default**: Never clobber Herdr-shipped assets or local customizations; surface privileged mod capabilities before execution; validate mods in a staging directory before installation.
 3. **Native Herdr compatibility**: Shared repositories follow Herdr's own folder conventions with no custom packaging manifest required.
 
 ---
 
 ## 2. Ground Truth on Herdr
 
-Shepard targets `herdr-app`'s file-based interface (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
+Shepherd targets `herdr-app`'s file-based interface (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
 
 - `layouts/<name>.json` — Window layout definitions (blocks, theme, fonts, pane frames, layout options).
 - `mods/<name>/` — GPUI-kit JavaScript panels (`main.js`, `link.js`, `mod.json`, helper `*.js`/`*.svg`/scripts).
@@ -23,58 +23,74 @@ Shepard targets `herdr-app`'s file-based interface (`~/.config/herdr-app`, or `$
 - `herdr-app check <mod-folder>` — Validates a mod's initial view render and `link.js` export without launching the GUI.
 - **Herdr-generated files inside `mods/<name>/`**: `jsconfig.json`, `gpui-kit.d.ts`, `herdr.d.ts` (and `*.d.ts`). These are rewritten by Herdr and must be ignored when computing checksums or detecting local drift.
 
----
+### Prior Art & Differentiation
 
-## 3. Key Architectural Decisions
-
-1. **Single-binary Rust CLI (`shepard`)**: Fast, self-contained binary with zero runtime dependencies for engineers on macOS and Linux.
-2. **Hybrid `git` + optional `gh` adapter**:
-   - `git` CLI handles cloning, fetching, checkout/pinning of branches, tags, and commit SHAs into a local cache. This automatically inherits corporate SSH keys, SAML/SSO authorizations, credential helpers, and GitHub Enterprise Server (GHES) configs.
-   - `gh` CLI is optional and enhances org-wide discovery and PR/sharing workflows without blocking users who only use `git`.
-3. **Convention-only repositories**:
-   - Shared repositories use Herdr's native structure (`layouts/<name>.json`, `mods/<name>/`, optional `keys.json`, `RECIPE.md`, `preview.png`).
-   - No `shepard.toml` manifest is required in upstream repositories.
+Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `herdr.dev/mods/...`), and community mods such as `manastalukdar/herdr-pkg` and `jacksonpires/herdr-app-mod-manager` provide interactive/UI management for public community packages. Shepherd complements these as a **standalone, single-binary Rust CLI** built for ~800-engineer organizations: layered MDM/user config, GHES + SSH/SSO support, org/repo allowlists, capability-diff auditing, SHA-256 drift protection, and CI PR validation (`shepherd validate`).
 
 ---
 
-## 4. Module Layout & Local State
+## 3. Repository & Package Conventions
+
+1. **Multi-package collection repositories** (recommended for orgs):
+   - One top-level folder per package, each mirroring `~/.config/herdr-app/`:
+     - `<pkg>/layouts/*.json`
+     - `<pkg>/mods/*/`
+     - Optional `<pkg>/keys.json`, `<pkg>/RECIPE.md`, `<pkg>/preview.png`
+2. **Single-package repositories**:
+   - Auto-detected when `layouts/` and/or `mods/` live directly at the repository root.
+   - No `shepherd.toml` or custom upstream manifest is required.
+3. **Layout dependencies**:
+   - Layout packages own any mods bundled inside `<pkg>/mods/*`.
+   - Non-shipped mods referenced by a layout JSON outside `<pkg>/mods/` are resolved and auto-installed from matching standalone mod packages in the same repository.
+   - `lock.toml` tracks `explicit` vs auto-installed dependencies (`dependencies: [...]`) with ref-counting so `remove` never deletes a mod still used by another installed layout.
+
+---
+
+## 4. Package Addressing & Transport
+
+- **Addressing**:
+  - Bare `<pkg>` resolves against `default_repo` (or unambiguously across configured `repos`).
+  - `<alias>/<pkg>` targets a configured repository alias.
+  - Ad-hoc `owner/repo`, `owner/repo:<pkg>`, full GitHub URLs, and `herdr.dev/{layouts,mods}/<owner>/<name>` work directly without `repo add`.
+- **Hybrid `git` + optional `gh` adapter**:
+  - `git` CLI handles cloning, fetching, and checkout/pinning of branches, tags, and commit SHAs into `~/.cache/shepherd/repos/`.
+  - `github_host` (default `github.com`) and `git_protocol` (`ssh` | `https`, default `ssh`) configure shorthand expansion for GHES and corporate environments.
+  - `gh` CLI is optional for org discovery and future PR workflows.
+
+---
+
+## 5. Module Layout & Local State
 
 ### Crate Structure
-- `src/cli.rs` — `clap` derive CLI definition (`config`, `repo`, `repo-init`, `list`, `inspect`, `install`, `update`, `remove`, `status`, `doctor`).
-- `src/paths.rs` — Resolves `herdr_home` (`--herdr-home` / `HERDR_APP_HOME` / `~/.config/herdr-app`), `config_dir` (`~/.config/shepard` or `$XDG_CONFIG_HOME/shepard`), and `cache_dir` (`~/.cache/shepard/repos`).
-- `src/config.rs` — Persistence (`load`/`save`) and key management (`ConfigKey`, `default_repo`) for `~/.config/shepard/config.toml`.
-- `src/model.rs` — Core serializable types for `Config`, `Lockfile`, `DiscoveredPackage`, and `CapabilityFinding`.
+- `src/cli.rs` — `clap` derive CLI definition (`config`, `repo`, `repo-init`, `list`, `inspect`, `install`, `update`, `rollback`, `remove`, `status`, `diff`, `export`, `validate`, `doctor`).
+- `src/paths.rs` — Resolves `herdr_home` (`~/.config/herdr-app`), `config_dir` (`~/.config/shepherd` or `$XDG_CONFIG_HOME/shepherd`), `system_config_path` (`/etc/shepherd/config.toml` on Linux, `/Library/Application Support/shepherd/config.toml` on macOS), `cache_dir` (`~/.cache/shepherd/repos`), and `backups_dir` (`~/.cache/shepherd/backups`).
+- `src/config.rs` — Persistence (`load`/`save`), layered enterprise merge (`load_effective`), and key management (`default_repo`, `github_host`, `git_protocol`, `allowed_orgs`, `allowed_repos`).
+- `src/model.rs` — Core serializable types for `Config`, `Lockfile`, `InstalledRecord`, `DiscoveredPackage`, and `CapabilityFinding`.
 - `src/herdr.rs` — Parses Herdr's `installed.json` (`ShippedInventory`) and filters Herdr-generated support files.
-- `src/git.rs` — External tool probing (`git`, `gh`, `herdr-app`) and adapter boundaries for `GitClient` / `GhClient`.
-- `src/error.rs` — Typed `ShepardError` enum for domain and I/O errors.
-- `src/commands/` — Subcommand implementations (`config`, `doctor`, `repo_init`).
+- `src/git.rs` — External tool probing (`git`, `gh`, `herdr-app`) and `GitClient` / `GhClient` adapters.
+- `src/error.rs` — Typed `ShepherdError` enum for domain and I/O errors.
+- `src/commands/` — Subcommand implementations (`config`, `doctor`, `repo_init`, and upcoming lifecycle commands).
 
-### Local State (`~/.config/shepard/`)
-- `config.toml` — User/org configuration (`default_repo` for a central shared repository, plus configured `repos` with `alias`, `remote`, optional `default_ref`).
-- `lock.toml` — Installed package records (`name`, `installed_as`, `kind`, `repo_alias`, `repo_rel_path`, `commit_sha`, `files` with SHA-256 digests, and `key_bindings`).
-- `~/.cache/shepard/repos/` — Bare/cloned git repositories managed by `GitClient`.
-
----
-
-## 5. Safety & Trust Model
-
-1. **Shipped-asset protection**: Before installing, updating, or removing, Shepard checks `installed.json` (`ShippedInventory`) and refuses to overwrite or delete Herdr-shipped layouts or mods.
-2. **Collision avoidance**: If a target layout or mod name already exists locally (either unmanaged or from another repo), Shepard refuses to overwrite and requires `--as <new-name>` (or explicit confirmation).
-3. **SHA-256 drift detection**: Every managed file's SHA-256 digest is recorded in `lock.toml` (excluding Herdr-generated `jsconfig.json` and `*.d.ts`). On `update` or `remove`, local edits are detected and protected unless `--force` is given.
-4. **Static capability audit**: Mods in Herdr are trusted code with unrestricted `exec`, `hc`, `fetch`, and filesystem access. Before installing, `inspect` / `install` will scan mod files for `exec(`, `hc`, `fetch(`, `fs`, and non-JS helper scripts (`*.sh`, `*.py`, binaries) and surface findings clearly.
-5. **Safe `keys.json` merging**: Tracks any keybindings added on behalf of a package in `lock.toml` so they can be cleanly audited and removed on uninstall.
-6. **Pre-completion validation**: Runs `herdr-app check <mod-dir>` after installing or updating mods (unless `--skip-check` is passed).
+### Layered Configuration
+- **System defaults** (`/etc/shepherd/config.toml` or `/Library/Application Support/shepherd/config.toml`) merge beneath **user config** (`~/.config/shepherd/config.toml`).
+- User config may override `default_repo`, `github_host`, `git_protocol`, and `repos` aliases, while non-empty system `allowed_orgs` / `allowed_repos` policies cannot be loosened by user config.
 
 ---
 
-## 6. Open Questions for Design Review (`/grill-me`)
+## 6. Safety, Validation & Lifecycle
 
-The following design decisions are intentionally deferred to a `/grill-me` session before implementing the remaining subcommands:
+1. **Shipped-asset & collision protection**: Checks `installed.json` (`ShippedInventory`) and local files; never overwrites Herdr-shipped, unmanaged, or cross-repo assets. Collisions fail clearly and suggest `--as <new-name>`.
+2. **Automated `--as` renaming**: When `--as` is used, Shepherd rewrites the layout filename, `"mod"` references in layout JSON, `mods/<old>/` paths in JS, palette command prefixes, and `keys.json` `layout:<old>`/`mod:<old>` sections.
+3. **Staging & `herdr-app check`**: Mods are staged in a temporary directory and validated with `herdr-app check` (plus layout JSON & mod-ref validation) *before* copying into `~/.config/herdr-app/`. Missing `herdr-app` fails unless `--skip-check` is passed. Active layouts are left unchanged unless `--activate` is passed.
+4. **Static capability audit & allowlists**: Scans for `exec`, `hc`, `fetch`, `fs` (`fs/promises`, `readTextFile`, `writeTextFile`), and non-JS helper scripts. `install` prompts if any capability is found (`--yes` to bypass); `update` re-prompts only when *new* capabilities appear relative to `audited_capabilities` in `lock.toml`.
+5. **`keys.json` safety**: Previews proposed bindings, warns about opting out of Herdr default keymap upgrades, asks confirmation (or `--no-keys` to skip), never overwrites existing user bindings, backs up `keys.json`, and records added entries in `lock.toml` for clean removal.
+6. **Drift protection, updates & rollback**: Tracks SHA-256 digests in `lock.toml` (ignoring `jsconfig.json` and `*.d.ts`). `update` and `remove` refuse to clobber locally modified files unless `--force` is passed. Before every `update` or `--force`, Shepherd snapshots the previous files into `~/.cache/shepherd/backups/`, enabling `shepherd rollback <pkg>` and automatic rollback on failure.
 
-1. **Convention discovery rules**: How should Shepard distinguish a single-package repository from a multi-package monorepo? How should nested folders, layouts that bundle multiple mods, and shared assets be discovered unambiguously?
-2. **Naming & collision resolution**: Should installs default to the upstream folder name with `--as` on conflict, or support optional org/repo namespacing? When renaming a layout or mod on install, which internal references (`mods/<name>/` asset paths, layout `"mod"` block references) must be rewritten?
-3. **Versioning, pinning & updates**: Should org-shared packages track a branch, semver tags, or pinned commit SHAs by default? What rollback or backup mechanism should exist if an update breaks a user's setup?
-4. **Security & capability auditing UX**: Which static patterns trigger warnings vs hard confirmation prompts? Should orgs be able to configure trusted repo allowlists or non-interactive CI/MDM policies? How should non-JS helper scripts (`.sh`, `.py`, binaries) be handled?
-5. **`keys.json` merging & Herdr upgrade tradeoff**: Because any edit to `keys.json` opts out of Herdr's automatic default keymap updates, should Shepard prompt before touching `keys.json`, keep backups, or support `--no-keys` by default?
-6. **Enterprise rollout (~800 engineers)**: `default_repo` in `~/.config/shepard/config.toml` (managed via `shepard config`) now supports pointing at a central shared repository; how should it be bootstrapped on engineer laptops, and how will `shepard` itself be distributed (Homebrew tap, `mise`, GitHub Releases) and configured for GHES or corporate proxies?
-7. **Publishing & contribution workflow**: `shepard repo-init` now bootstraps convention-compliant repositories (`collection`, `layout`, `mod`); should Shepard also include commands like `pack`, `publish`, or `pr` (via `gh`) to lint conventions and open PRs to the shared org repository?
+---
+
+## 7. Phased Implementation Roadmap
+
+- **Phase 1 — Repos, Discovery & Validation**: `GitClient` clone/fetch/rev-parse, `repo add/list/remove/sync`, convention discovery (collection & single-package), `list`, `inspect`, static capability scanner, `validate` (for local & PR CI checks).
+- **Phase 2 — Safe Install & Keys**: Pre-install staging + `herdr-app check`, `ShippedInventory` & collision guards, `--as` reference rewriting, layout dependency auto-resolution & ref-counting, `keys.json` safe merge & backup, `lock.toml` persistence, `--activate`.
+- **Phase 3 — Updates, Drift, Rollback & Removal**: SHA-256 drift detection, `status`, `diff`, `update` (capability-diff prompting + snapshots), `rollback`, `remove` (ref-count + drift guards + `keys.json` cleanup).
+- **Phase 4 — Authoring, Distribution & v2**: `export` (cleanly package local `~/.config/herdr-app` assets), prebuilt macOS/Linux binaries via GitHub Releases + Homebrew formula, and v2 `publish` (`gh pr create`).

@@ -4,7 +4,7 @@ use std::process::Command;
 
 use serde::Serialize;
 
-use crate::error::{Result, ShepardError};
+use crate::error::{Result, ShepherdError};
 
 /// Availability and version string of an external CLI dependency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,18 +45,18 @@ impl GitClient {
             .output()
             .map_err(|err| {
                 if err.kind() == ErrorKind::NotFound {
-                    ShepardError::ToolUnavailable {
+                    ShepherdError::ToolUnavailable {
                         tool: "git",
                         hint: "install git or pass --no-git",
                     }
                 } else {
-                    ShepardError::Io(err)
+                    ShepherdError::Io(err)
                 }
             })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(ShepardError::GitFailed {
+            return Err(ShepherdError::GitFailed {
                 command: "git init".to_string(),
                 stderr,
             });

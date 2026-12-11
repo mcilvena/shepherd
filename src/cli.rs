@@ -5,15 +5,19 @@ use serde::Serialize;
 
 /// CLI tool for safely managing and sharing Herdr layouts and mods via GitHub repositories.
 #[derive(Debug, Parser)]
-#[command(name = "shepard", version, about)]
+#[command(name = "shepherd", version, about)]
 pub struct Cli {
     /// Path to Herdr's app home directory.
     #[arg(long, global = true, env = "HERDR_APP_HOME", value_name = "PATH")]
     pub herdr_home: Option<PathBuf>,
 
-    /// Path to Shepard's configuration directory.
-    #[arg(long, global = true, env = "SHEPARD_CONFIG_DIR", value_name = "PATH")]
+    /// Path to Shepherd's user configuration directory.
+    #[arg(long, global = true, env = "SHEPHERD_CONFIG_DIR", value_name = "PATH")]
     pub config_dir: Option<PathBuf>,
+
+    /// Path to optional system-wide defaults config file.
+    #[arg(long, global = true, env = "SHEPHERD_SYSTEM_CONFIG", value_name = "PATH")]
+    pub system_config: Option<PathBuf>,
 
     /// Emit machine-readable JSON output.
     #[arg(long, global = true)]
@@ -29,7 +33,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Manage Shepard's configuration (`config.toml`).
+    /// Manage Shepherd's configuration (`config.toml`).
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
@@ -74,12 +78,12 @@ pub enum Commands {
     },
     /// Inspect a package's recipe, files, and capabilities before installing.
     Inspect {
-        /// Package identifier (e.g. `name` or `repo/name`).
+        /// Package identifier (e.g. `name`, `alias/name`, or `owner/repo:name`).
         package: String,
     },
-    /// Install a layout or mod from a configured repository.
+    /// Install a layout or mod from a repository.
     Install {
-        /// Package identifier (e.g. `name` or `repo/name`).
+        /// Package identifier (e.g. `name`, `alias/name`, or `owner/repo:name`).
         package: String,
         /// Install under a different local name to avoid collisions.
         #[arg(long = "as")]
@@ -87,31 +91,48 @@ pub enum Commands {
         /// Pin to a specific Git branch, tag, or commit SHA.
         #[arg(long = "ref")]
         git_ref: Option<String>,
+        /// Activate an installed layout immediately in Herdr.
+        #[arg(long)]
+        activate: bool,
+        /// Skip merging the package's `keys.json`.
+        #[arg(long)]
+        no_keys: bool,
         /// Show what would be installed without modifying files.
         #[arg(long)]
         dry_run: bool,
-        /// Skip running `herdr-app check` after installation.
+        /// Skip running `herdr-app check` after staging.
         #[arg(long)]
         skip_check: bool,
         /// Automatically confirm capability warnings and prompts.
         #[arg(short = 'y', long)]
         yes: bool,
     },
-    /// Update one or all Shepard-managed layouts and mods.
+    /// Update one or all Shepherd-managed layouts and mods.
     Update {
         /// Package name to update.
         package: Option<String>,
-        /// Update all Shepard-managed packages.
+        /// Update all Shepherd-managed packages.
         #[arg(long)]
         all: bool,
+        /// Overwrite local edits (a backup snapshot is still saved).
+        #[arg(long)]
+        force: bool,
         /// Show what would be updated without modifying files.
         #[arg(long)]
         dry_run: bool,
-        /// Skip running `herdr-app check` after updating.
+        /// Skip running `herdr-app check` before applying.
         #[arg(long)]
         skip_check: bool,
     },
-    /// Safely remove a Shepard-managed layout or mod.
+    /// Restore a package to its previous backup snapshot.
+    Rollback {
+        /// Installed package name to roll back.
+        package: String,
+        /// Show what would be restored without modifying files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Safely remove a Shepherd-managed layout or mod.
     Remove {
         /// Installed package name to remove.
         package: String,
@@ -122,13 +143,40 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Show status and local drift of Shepard-managed packages.
+    /// Show status and local drift of Shepherd-managed packages.
     Status,
+    /// Show local modifications for an installed package against its lockfile state.
+    Diff {
+        /// Installed package name to diff.
+        package: String,
+    },
+    /// Export a local layout or mod from Herdr home into a shareable convention folder.
+    Export {
+        /// Local layout or mod name in Herdr home.
+        name: String,
+        /// Destination directory for the exported package.
+        dest: PathBuf,
+        /// Skip running `herdr-app check` during export.
+        #[arg(long)]
+        skip_check: bool,
+        /// Overwrite existing files in destination.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate a layout/mod repository against Herdr conventions (for local & CI checks).
+    Validate {
+        /// Path to repository or package directory to validate.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Skip running `herdr-app check` on mods.
+        #[arg(long)]
+        skip_check: bool,
+    },
     /// Check local environment, external tools, and Herdr installation.
     Doctor,
 }
 
-/// Template kind for `shepard repo-init`.
+/// Template kind for `shepherd repo-init`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RepoInitKind {
@@ -180,22 +228,26 @@ pub enum ConfigCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Show the effective configuration.
+    /// Show the effective configuration (or user-only with `--user`).
     #[command(visible_alias = "list")]
-    Show,
-    /// Get a configuration value (e.g. `default_repo`).
+    Show {
+        /// Show only user `config.toml` without merging system defaults.
+        #[arg(long)]
+        user: bool,
+    },
+    /// Get a configuration value (e.g. `default_repo`, `github_host`, `git_protocol`).
     Get {
         /// Configuration key name.
         key: String,
     },
-    /// Set a configuration value and save `config.toml`.
+    /// Set a configuration value and save user `config.toml`.
     Set {
         /// Configuration key name.
         key: String,
         /// Value to assign.
         value: String,
     },
-    /// Clear a configuration value and save `config.toml`.
+    /// Clear a configuration value and save user `config.toml`.
     Unset {
         /// Configuration key name.
         key: String,

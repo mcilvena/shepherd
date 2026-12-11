@@ -1,13 +1,20 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, ShepherdError};
 
 fn default_schema_version() -> u32 {
     1
 }
 
-/// Kind of Herdr package managed by Shepard.
+fn default_true() -> bool {
+    true
+}
+
+/// Kind of Herdr package managed by Shepherd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PackageKind {
@@ -24,6 +31,38 @@ impl fmt::Display for PackageKind {
     }
 }
 
+/// Git transport protocol used when expanding `owner/repo` shorthand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitProtocol {
+    Ssh,
+    Https,
+}
+
+impl fmt::Display for GitProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ssh => write!(f, "ssh"),
+            Self::Https => write!(f, "https"),
+        }
+    }
+}
+
+impl FromStr for GitProtocol {
+    type Err = ShepherdError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ssh" => Ok(Self::Ssh),
+            "https" => Ok(Self::Https),
+            other => Err(ShepherdError::InvalidConfigValue {
+                key: "git_protocol".to_string(),
+                reason: format!("expected 'ssh' or 'https', got '{other}'"),
+            }),
+        }
+    }
+}
+
 /// Configured GitHub or Git repository source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoSource {
@@ -33,7 +72,7 @@ pub struct RepoSource {
     pub default_ref: Option<String>,
 }
 
-/// Top-level `config.toml` persisted by Shepard.
+/// Top-level `config.toml` persisted by Shepherd.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_schema_version")]
@@ -41,6 +80,18 @@ pub struct Config {
     /// Default repository used when no repo qualifier is specified (alias or `owner/repo` / Git URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repo: Option<String>,
+    /// GitHub hostname (defaults to `github.com`; override for GitHub Enterprise Server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_host: Option<String>,
+    /// Preferred Git transport protocol (`ssh` or `https`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_protocol: Option<GitProtocol>,
+    /// Optional org allowlist; when non-empty, only repos from these orgs are permitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_orgs: Vec<String>,
+    /// Optional repo allowlist (`owner/repo`); when non-empty, only these repos are permitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_repos: Vec<String>,
     #[serde(default)]
     pub repos: Vec<RepoSource>,
 }
@@ -50,8 +101,24 @@ impl Default for Config {
         Self {
             version: default_schema_version(),
             default_repo: None,
+            github_host: None,
+            git_protocol: None,
+            allowed_orgs: Vec::new(),
+            allowed_repos: Vec::new(),
             repos: Vec::new(),
         }
+    }
+}
+
+impl Config {
+    /// Effective GitHub host (`github.com` when unset).
+    pub fn effective_github_host(&self) -> &str {
+        self.github_host.as_deref().unwrap_or("github.com")
+    }
+
+    /// Effective Git transport protocol (`ssh` when unset).
+    pub fn effective_git_protocol(&self) -> GitProtocol {
+        self.git_protocol.unwrap_or(GitProtocol::Ssh)
     }
 }
 
@@ -118,13 +185,21 @@ pub struct InstalledRecord {
     pub repo_alias: String,
     pub repo_rel_path: PathBuf,
     pub commit_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracked_ref: Option<String>,
+    #[serde(default = "default_true")]
+    pub explicit: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audited_capabilities: Vec<CapabilityKind>,
     #[serde(default)]
     pub files: Vec<ManagedFile>,
     #[serde(default)]
     pub key_bindings: Vec<ManagedKeyBinding>,
 }
 
-/// Lockfile (`lock.toml`) tracking all Shepard-managed assets.
+/// Lockfile (`lock.toml`) tracking all Shepherd-managed assets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lockfile {
     #[serde(default = "default_schema_version")]
@@ -151,6 +226,10 @@ mod tests {
         let cfg = Config {
             version: 1,
             default_repo: Some("acme/herdr-packages".to_string()),
+            github_host: Some("github.acme.com".to_string()),
+            git_protocol: Some(GitProtocol::Https),
+            allowed_orgs: vec!["acme".to_string()],
+            allowed_repos: vec!["acme/herdr-packages".to_string()],
             repos: vec![RepoSource {
                 alias: "acme-herdr".to_string(),
                 remote: "acme/herdr-packages".to_string(),
@@ -161,6 +240,8 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize config");
         let decoded: Config = toml::from_str(&encoded).expect("deserialize config");
         assert_eq!(decoded, cfg);
+        assert_eq!(decoded.effective_github_host(), "github.acme.com");
+        assert_eq!(decoded.effective_git_protocol(), GitProtocol::Https);
     }
 
     #[test]
@@ -174,6 +255,10 @@ mod tests {
                 repo_alias: "acme-herdr".to_string(),
                 repo_rel_path: PathBuf::from("mods/pr-sidebar"),
                 commit_sha: "0123456789abcdef".to_string(),
+                tracked_ref: Some("main".to_string()),
+                explicit: true,
+                dependencies: vec!["shared-icons".to_string()],
+                audited_capabilities: vec![CapabilityKind::Exec, CapabilityKind::NetworkFetch],
                 files: vec![ManagedFile {
                     relative_path: PathBuf::from("mods/pr-sidebar/main.js"),
                     sha256: "e3b0c44298fc1c149afbf4c8996fb924".to_string(),

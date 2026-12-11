@@ -8,12 +8,16 @@ pub mod model;
 pub mod paths;
 
 use cli::{Cli, Commands, RepoCommand};
-use error::{Result, ShepardError};
+use error::{Result, ShepherdError};
 use paths::AppPaths;
 
 /// Execute a parsed CLI invocation.
 pub fn run(cli: Cli) -> Result<()> {
-    let paths = AppPaths::resolve(cli.herdr_home.as_deref(), cli.config_dir.as_deref());
+    let paths = AppPaths::resolve(
+        cli.herdr_home.as_deref(),
+        cli.config_dir.as_deref(),
+        cli.system_config.as_deref(),
+    );
 
     match cli.command {
         Commands::Config { action } => commands::config::run(&paths, action, cli.json),
@@ -25,7 +29,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 RepoCommand::Remove { .. } => "repo remove",
                 RepoCommand::Sync { .. } => "repo sync",
             };
-            Err(ShepardError::NotImplemented { command })
+            Err(ShepherdError::NotImplemented { command })
         }
         Commands::RepoInit {
             path,
@@ -43,11 +47,15 @@ pub fn run(cli: Cli) -> Result<()> {
             force,
             cli.json,
         ),
-        Commands::List { .. } => Err(ShepardError::NotImplemented { command: "list" }),
-        Commands::Inspect { .. } => Err(ShepardError::NotImplemented { command: "inspect" }),
-        Commands::Install { .. } => Err(ShepardError::NotImplemented { command: "install" }),
-        Commands::Update { .. } => Err(ShepardError::NotImplemented { command: "update" }),
-        Commands::Remove { .. } => Err(ShepardError::NotImplemented { command: "remove" }),
-        Commands::Status => Err(ShepardError::NotImplemented { command: "status" }),
+        Commands::List { .. } => Err(ShepherdError::NotImplemented { command: "list" }),
+        Commands::Inspect { .. } => Err(ShepherdError::NotImplemented { command: "inspect" }),
+        Commands::Install { .. } => Err(ShepherdError::NotImplemented { command: "install" }),
+        Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
+        Commands::Rollback { .. } => Err(ShepherdError::NotImplemented { command: "rollback" }),
+        Commands::Remove { .. } => Err(ShepherdError::NotImplemented { command: "remove" }),
+        Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
+        Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
+        Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
+        Commands::Validate { .. } => Err(ShepherdError::NotImplemented { command: "validate" }),
     }
 }

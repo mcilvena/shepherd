@@ -1,20 +1,29 @@
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::config;
 use crate::error::Result;
 use crate::git::{ToolStatus, probe_tool};
 use crate::herdr::ShippedInventory;
+use crate::model::GitProtocol;
 use crate::paths::AppPaths;
 
 #[derive(Debug, Serialize)]
 struct DoctorReport {
     paths: AppPaths,
+    backups_dir: std::path::PathBuf,
     herdr_home_exists: bool,
     installed_json_exists: bool,
     shipped_layouts: Option<usize>,
     shipped_mods: Option<usize>,
     config_exists: bool,
+    system_config_exists: bool,
     default_repo: Option<String>,
+    github_host: String,
+    git_protocol: GitProtocol,
+    allowed_orgs: Vec<String>,
+    allowed_repos: Vec<String>,
     lock_exists: bool,
     git: ToolStatus,
     gh: ToolStatus,
@@ -39,20 +48,24 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
 
     let config_path = paths.config_file();
     let config_exists = config_path.is_file();
-    let default_repo = if config_exists {
-        config::load(&config_path)?.default_repo
-    } else {
-        None
-    };
+    let sys_path = paths.system_config_path.as_deref();
+    let system_config_exists = sys_path.is_some_and(Path::is_file);
+    let effective_cfg = config::load_effective(sys_path, &config_path)?;
 
     let report = DoctorReport {
         paths: paths.clone(),
+        backups_dir: paths.backups_dir(),
         herdr_home_exists,
         installed_json_exists,
         shipped_layouts,
         shipped_mods,
         config_exists,
-        default_repo,
+        system_config_exists,
+        default_repo: effective_cfg.default_repo.clone(),
+        github_host: effective_cfg.effective_github_host().to_string(),
+        git_protocol: effective_cfg.effective_git_protocol(),
+        allowed_orgs: effective_cfg.allowed_orgs.clone(),
+        allowed_repos: effective_cfg.allowed_repos.clone(),
         lock_exists: paths.lock_file().is_file(),
         git: probe_tool("git"),
         gh: probe_tool("gh"),
@@ -62,7 +75,7 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
     if json_output {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("shepard doctor");
+        println!("shepherd doctor");
         println!(
             "  herdr home:     {} ({})",
             report.paths.herdr_home.display(),
@@ -93,11 +106,27 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
             if report.config_exists { "yes" } else { "no" },
             if report.lock_exists { "yes" } else { "no" }
         );
+        if let Some(sys) = &report.paths.system_config_path {
+            println!(
+                "  system config:  {} ({})",
+                sys.display(),
+                if report.system_config_exists {
+                    "found"
+                } else {
+                    "none"
+                }
+            );
+        }
         println!(
             "  default repo:   {}",
             report.default_repo.as_deref().unwrap_or("(none)")
         );
+        println!(
+            "  github:         {} ({})",
+            report.github_host, report.git_protocol
+        );
         println!("  cache dir:      {}", report.paths.cache_dir.display());
+        println!("  backups dir:    {}", report.backups_dir.display());
         print_tool("git (required)", &report.git);
         print_tool("gh (optional)", &report.gh);
         print_tool("herdr-app (opt)", &report.herdr_app);

@@ -473,7 +473,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shepard"
+name = "shepherd"
 version = "0.1.0"
 dependencies = [
  "assert_cmd",

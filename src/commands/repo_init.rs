@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::cli::RepoInitKind;
-use crate::error::{Result, ShepardError};
+use crate::error::{Result, ShepherdError};
 use crate::git::GitClient;
 
 #[derive(Serialize)]
@@ -16,7 +16,7 @@ struct RepoInitOutput<'a> {
     created_files: Vec<String>,
 }
 
-/// Execute `shepard repo-init`.
+/// Execute `shepherd repo-init`.
 pub fn run(
     path: &Path,
     kind: RepoInitKind,
@@ -38,7 +38,7 @@ pub fn run(
         for (rel_path, _) in &planned {
             let full_path = path.join(rel_path);
             if full_path.exists() {
-                return Err(ShepardError::TargetExists(full_path));
+                return Err(ShepherdError::TargetExists(full_path));
             }
         }
     }
@@ -125,13 +125,13 @@ fn derive_default_name(path: &Path, kind: RepoInitKind) -> Result<String> {
 /// Validate a Herdr package or repository name (`[a-z0-9][a-z0-9-_]*`).
 pub fn validate_package_name(name: &str) -> Result<()> {
     if name.is_empty() {
-        return Err(ShepardError::InvalidPackageName {
+        return Err(ShepherdError::InvalidPackageName {
             name: name.to_string(),
             reason: "name cannot be empty".to_string(),
         });
     }
     if name.contains("..") || name.contains('/') || name.contains('\\') {
-        return Err(ShepardError::InvalidPackageName {
+        return Err(ShepherdError::InvalidPackageName {
             name: name.to_string(),
             reason: "name cannot contain path separators or '..'".to_string(),
         });
@@ -142,14 +142,14 @@ pub fn validate_package_name(name: &str) -> Result<()> {
         unreachable!("checked non-empty above");
     };
     if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err(ShepardError::InvalidPackageName {
+        return Err(ShepherdError::InvalidPackageName {
             name: name.to_string(),
             reason: "name must start with a lowercase letter or digit".to_string(),
         });
     }
 
     if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-        return Err(ShepardError::InvalidPackageName {
+        return Err(ShepherdError::InvalidPackageName {
             name: name.to_string(),
             reason: "name may only contain lowercase letters, digits, '-' and '_'".to_string(),
         });
@@ -253,7 +253,7 @@ fn collection_readme_template(name: &str) -> String {
         "\
 # {name}
 
-Shared Herdr (`herdr-app`) layouts and mods managed via `shepard`.
+Shared Herdr (`herdr-app`) layouts and mods managed via `shepherd`.
 
 ## Repository Structure
 
@@ -268,12 +268,12 @@ Each shared package lives in its own top-level folder following Herdr's native f
   preview.png           # Screenshot of the layout or mod
 ```
 
-## Using with Shepard
+## Using with Shepherd
 
 Set this repository as your default source:
 
 ```sh
-shepard config set default_repo <org>/{name}
+shepherd config set default_repo <org>/{name}
 ```
 
 ## Contributing
@@ -293,7 +293,7 @@ fn mod_readme_template(name: &str) -> String {
         "\
 # {name}
 
-A Herdr (`herdr-app`) mod packaged for sharing via `shepard` and GitHub (topic: `herdr-mod`).
+A Herdr (`herdr-app`) mod packaged for sharing via `shepherd` and GitHub (topic: `herdr-mod`).
 
 ## Validate Locally
 
@@ -309,7 +309,7 @@ fn layout_readme_template(name: &str) -> String {
         "\
 # {name}
 
-A Herdr (`herdr-app`) layout packaged for sharing via `shepard` and GitHub (topic: `herdr-layout`).
+A Herdr (`herdr-app`) layout packaged for sharing via `shepherd` and GitHub (topic: `herdr-layout`).
 
 ## Validate Locally
 
@@ -327,7 +327,7 @@ fn recipe_template(name: &str, kind: &str) -> String {
         "\
 # {name}
 
-A Herdr {kind} shared via `shepard`.
+A Herdr {kind} shared via `shepherd`.
 
 ## What you see
 

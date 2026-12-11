@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Domain and infrastructure errors for `shepard`.
+/// Domain and infrastructure errors for `shepherd`.
 #[derive(Debug, Error)]
-pub enum ShepardError {
+pub enum ShepherdError {
     /// Herdr configuration directory was not found at the expected path.
     #[error("herdr home directory not found: {0}")]
     HerdrHomeNotFound(PathBuf),
@@ -77,5 +77,5 @@ pub enum ShepardError {
     TomlSer(#[from] toml::ser::Error),
 }
 
-/// Convenience result type for `shepard`.
-pub type Result<T> = std::result::Result<T, ShepardError>;
+/// Convenience result type for `shepherd`.
+pub type Result<T> = std::result::Result<T, ShepherdError>;

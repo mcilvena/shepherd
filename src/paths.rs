@@ -3,14 +3,16 @@ use std::path::{Path, PathBuf};
 use directories::BaseDirs;
 use serde::Serialize;
 
-/// Resolved filesystem paths for Herdr and Shepard state.
+/// Resolved filesystem paths for Herdr and Shepherd state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppPaths {
     /// Path to Herdr's app home (`~/.config/herdr-app` or `HERDR_APP_HOME`).
     pub herdr_home: PathBuf,
-    /// Path to Shepard's config directory (`config.toml`, `lock.toml`).
+    /// Path to Shepherd's user config directory (`config.toml`, `lock.toml`).
     pub config_dir: PathBuf,
-    /// Path to Shepard's cached Git repositories.
+    /// Optional system-wide defaults config file (for MDM/IT-managed rollouts).
+    pub system_config_path: Option<PathBuf>,
+    /// Path to Shepherd's cached Git repositories.
     pub cache_dir: PathBuf,
 }
 
@@ -20,14 +22,27 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn default_system_config_path() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/shepherd/config.toml")
+    } else {
+        PathBuf::from("/etc/shepherd/config.toml")
+    }
+}
+
 impl AppPaths {
     /// Resolve `AppPaths` from optional CLI overrides, environment variables, and defaults.
     ///
     /// Precedence:
     /// - `herdr_home`: `--herdr-home` > `HERDR_APP_HOME` > `$HOME/.config/herdr-app`
-    /// - `config_dir`: `--config-dir` > `SHEPARD_CONFIG_DIR` > `$XDG_CONFIG_HOME/shepard` > `$HOME/.config/shepard`
-    /// - `cache_dir`: `<config_dir>/cache/repos` when `config_dir` is overridden, else `$XDG_CACHE_HOME/shepard/repos` > `$HOME/.cache/shepard/repos`
-    pub fn resolve(herdr_home_override: Option<&Path>, config_dir_override: Option<&Path>) -> Self {
+    /// - `config_dir`: `--config-dir` > `SHEPHERD_CONFIG_DIR` > `$XDG_CONFIG_HOME/shepherd` > `$HOME/.config/shepherd`
+    /// - `system_config_path`: `--system-config` > `SHEPHERD_SYSTEM_CONFIG` > OS default (`/etc/shepherd/config.toml` or `/Library/Application Support/shepherd/config.toml`)
+    /// - `cache_dir`: `<config_dir>/cache/repos` when `config_dir` is overridden, else `$XDG_CACHE_HOME/shepherd/repos` > `$HOME/.cache/shepherd/repos`
+    pub fn resolve(
+        herdr_home_override: Option<&Path>,
+        config_dir_override: Option<&Path>,
+        system_config_override: Option<&Path>,
+    ) -> Self {
         let home_dir = BaseDirs::new()
             .map(|b| b.home_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
@@ -35,20 +50,25 @@ impl AppPaths {
         Self::resolve_with_env(
             herdr_home_override,
             config_dir_override,
+            system_config_override,
             &home_dir,
             non_empty_env("HERDR_APP_HOME"),
-            non_empty_env("SHEPARD_CONFIG_DIR"),
+            non_empty_env("SHEPHERD_CONFIG_DIR"),
+            non_empty_env("SHEPHERD_SYSTEM_CONFIG"),
             non_empty_env("XDG_CONFIG_HOME"),
             non_empty_env("XDG_CACHE_HOME"),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_with_env(
         herdr_home_override: Option<&Path>,
         config_dir_override: Option<&Path>,
+        system_config_override: Option<&Path>,
         home_dir: &Path,
         env_herdr_home: Option<PathBuf>,
         env_config_dir: Option<PathBuf>,
+        env_system_config: Option<PathBuf>,
         env_xdg_config: Option<PathBuf>,
         env_xdg_cache: Option<PathBuf>,
     ) -> Self {
@@ -68,18 +88,26 @@ impl AppPaths {
             }
             None => {
                 let cfg = env_xdg_config
-                    .map(|xdg| xdg.join("shepard"))
-                    .unwrap_or_else(|| home_dir.join(".config").join("shepard"));
+                    .map(|xdg| xdg.join("shepherd"))
+                    .unwrap_or_else(|| home_dir.join(".config").join("shepherd"));
                 let cache = env_xdg_cache
-                    .map(|xdg| xdg.join("shepard").join("repos"))
-                    .unwrap_or_else(|| home_dir.join(".cache").join("shepard").join("repos"));
+                    .map(|xdg| xdg.join("shepherd").join("repos"))
+                    .unwrap_or_else(|| home_dir.join(".cache").join("shepherd").join("repos"));
                 (cfg, cache)
             }
         };
 
+        let system_config_path = Some(
+            system_config_override
+                .map(Path::to_path_buf)
+                .or(env_system_config)
+                .unwrap_or_else(default_system_config_path),
+        );
+
         Self {
             herdr_home,
             config_dir,
+            system_config_path,
             cache_dir,
         }
     }
@@ -104,12 +132,12 @@ impl AppPaths {
         self.herdr_home.join("keys.json")
     }
 
-    /// Shepard's `config.toml` file.
+    /// Shepherd's user `config.toml` file.
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
     }
 
-    /// Shepard's `lock.toml` file.
+    /// Shepherd's `lock.toml` file.
     pub fn lock_file(&self) -> PathBuf {
         self.config_dir.join("lock.toml")
     }
@@ -118,6 +146,14 @@ impl AppPaths {
     pub fn repos_cache_dir(&self) -> &Path {
         &self.cache_dir
     }
+
+    /// Directory where pre-update/pre-force backup snapshots are stored.
+    pub fn backups_dir(&self) -> PathBuf {
+        self.cache_dir
+            .parent()
+            .map(|p| p.join("backups"))
+            .unwrap_or_else(|| self.config_dir.join("backups"))
+    }
 }
 
 #[cfg(test)]
@@ -125,20 +161,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_paths_use_dot_config_shepard() {
+    fn default_paths_use_dot_config_shepherd() {
         let home = Path::new("/home/alice");
-        let paths = AppPaths::resolve_with_env(None, None, home, None, None, None, None);
+        let paths =
+            AppPaths::resolve_with_env(None, None, None, home, None, None, None, None, None);
 
         assert_eq!(paths.herdr_home, home.join(".config").join("herdr-app"));
-        assert_eq!(paths.config_dir, home.join(".config").join("shepard"));
+        assert_eq!(paths.config_dir, home.join(".config").join("shepherd"));
         assert_eq!(
             paths.config_file(),
-            home.join(".config").join("shepard").join("config.toml")
+            home.join(".config").join("shepherd").join("config.toml")
         );
         assert_eq!(
             paths.cache_dir,
-            home.join(".cache").join("shepard").join("repos")
+            home.join(".cache").join("shepherd").join("repos")
         );
+        assert_eq!(
+            paths.backups_dir(),
+            home.join(".cache").join("shepherd").join("backups")
+        );
+        assert_eq!(paths.system_config_path, Some(default_system_config_path()));
     }
 
     #[test]
@@ -147,25 +189,34 @@ mod tests {
         let paths = AppPaths::resolve_with_env(
             None,
             None,
+            None,
             home,
+            None,
             None,
             None,
             Some(PathBuf::from("/xdg/cfg")),
             Some(PathBuf::from("/xdg/cache")),
         );
 
-        assert_eq!(paths.config_dir, PathBuf::from("/xdg/cfg/shepard"));
-        assert_eq!(paths.cache_dir, PathBuf::from("/xdg/cache/shepard/repos"));
+        assert_eq!(paths.config_dir, PathBuf::from("/xdg/cfg/shepherd"));
+        assert_eq!(paths.cache_dir, PathBuf::from("/xdg/cache/shepherd/repos"));
+        assert_eq!(
+            paths.backups_dir(),
+            PathBuf::from("/xdg/cache/shepherd/backups")
+        );
     }
 
     #[test]
     fn explicit_overrides_isolate_all_paths() {
         let herdr = Path::new("/tmp/custom-herdr");
-        let cfg = Path::new("/tmp/custom-shepard");
+        let cfg = Path::new("/tmp/custom-shepherd");
+        let sys = Path::new("/tmp/system-shepherd.toml");
         let paths = AppPaths::resolve_with_env(
             Some(herdr),
             Some(cfg),
+            Some(sys),
             Path::new("/home/alice"),
+            None,
             None,
             None,
             Some(PathBuf::from("/xdg/cfg")),
@@ -174,7 +225,9 @@ mod tests {
 
         assert_eq!(paths.herdr_home, herdr);
         assert_eq!(paths.config_dir, cfg);
+        assert_eq!(paths.system_config_path, Some(sys.to_path_buf()));
         assert_eq!(paths.cache_dir, cfg.join("cache").join("repos"));
+        assert_eq!(paths.backups_dir(), cfg.join("cache").join("backups"));
         assert_eq!(paths.layouts_dir(), herdr.join("layouts"));
         assert_eq!(paths.mods_dir(), herdr.join("mods"));
         assert_eq!(paths.installed_json(), herdr.join("installed.json"));

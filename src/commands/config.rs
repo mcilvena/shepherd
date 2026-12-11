@@ -1,37 +1,46 @@
+use std::path::Path;
 use std::str::FromStr;
 
 use serde::Serialize;
 
 use crate::cli::ConfigCommand;
 use crate::config::{self, ConfigKey};
-use crate::error::{Result, ShepardError};
+use crate::error::{Result, ShepherdError};
 use crate::model::Config;
 use crate::paths::AppPaths;
 
 #[derive(Serialize)]
 struct PathOutput<'a> {
-    path: &'a std::path::Path,
+    path: &'a Path,
     exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_config_path: Option<&'a Path>,
+    system_config_exists: bool,
 }
 
 #[derive(Serialize)]
 struct ConfigOutput<'a> {
-    path: &'a std::path::Path,
+    path: &'a Path,
     exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_config_path: Option<&'a Path>,
+    system_config_exists: bool,
     config: &'a Config,
 }
 
 #[derive(Serialize)]
 struct KeyValueOutput<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a std::path::Path>,
+    path: Option<&'a Path>,
     key: &'static str,
-    value: Option<&'a str>,
+    value: Option<String>,
 }
 
-/// Execute `shepard config <subcommand>`.
+/// Execute `shepherd config <subcommand>`.
 pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result<()> {
     let config_path = paths.config_file();
+    let sys_path = paths.system_config_path.as_deref();
+    let sys_exists = sys_path.is_some_and(Path::is_file);
 
     match action {
         ConfigCommand::Path => {
@@ -39,6 +48,8 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
                 let out = PathOutput {
                     path: &config_path,
                     exists: config_path.is_file(),
+                    system_config_path: sys_path,
+                    system_config_exists: sys_exists,
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
@@ -50,7 +61,7 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
             force,
         } => {
             if config_path.exists() && !force {
-                return Err(ShepardError::ConfigAlreadyExists(config_path));
+                return Err(ShepherdError::ConfigAlreadyExists(config_path));
             }
             let mut cfg = Config::default();
             if let Some(repo) = default_repo {
@@ -62,6 +73,8 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
                 let out = ConfigOutput {
                     path: &config_path,
                     exists: true,
+                    system_config_path: sys_path,
+                    system_config_exists: sys_exists,
                     config: &cfg,
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -69,13 +82,19 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
                 println!("Initialized config at {}", config_path.display());
             }
         }
-        ConfigCommand::Show => {
+        ConfigCommand::Show { user } => {
             let exists = config_path.is_file();
-            let cfg = config::load(&config_path)?;
+            let cfg = if user {
+                config::load(&config_path)?
+            } else {
+                config::load_effective(sys_path, &config_path)?
+            };
             if json_output {
                 let out = ConfigOutput {
                     path: &config_path,
                     exists,
+                    system_config_path: sys_path,
+                    system_config_exists: sys_exists,
                     config: &cfg,
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -85,7 +104,7 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
         }
         ConfigCommand::Get { key } => {
             let parsed_key = ConfigKey::from_str(&key)?;
-            let cfg = config::load(&config_path)?;
+            let cfg = config::load_effective(sys_path, &config_path)?;
             let value = cfg.get_key(parsed_key);
             if json_output {
                 let out = KeyValueOutput {
@@ -104,14 +123,15 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
             cfg.set_key(parsed_key, value)?;
             config::save(&config_path, &cfg)?;
 
+            let updated = cfg.get_key(parsed_key);
             if json_output {
                 let out = KeyValueOutput {
                     path: Some(&config_path),
                     key: parsed_key.as_str(),
-                    value: cfg.get_key(parsed_key),
+                    value: updated,
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
-            } else if let Some(val) = cfg.get_key(parsed_key) {
+            } else if let Some(val) = updated {
                 println!(
                     "Set {} = {val} in {}",
                     parsed_key.as_str(),
