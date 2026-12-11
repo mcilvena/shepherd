@@ -428,8 +428,16 @@ fn repo_init_collection_and_example_work() {
     assert!(repo_dir.join(".git").is_dir());
     assert!(repo_dir.join(".gitignore").is_file());
     assert!(repo_dir.join("README.md").is_file());
-    assert!(repo_dir.join("example-panel/mods/example-panel/mod.json").is_file());
-    assert!(repo_dir.join("example-panel/mods/example-panel/main.js").is_file());
+    assert!(
+        repo_dir
+            .join("example-panel/mods/example-panel/mod.json")
+            .is_file()
+    );
+    assert!(
+        repo_dir
+            .join("example-panel/mods/example-panel/main.js")
+            .is_file()
+    );
     assert!(repo_dir.join("example-panel/RECIPE.md").is_file());
 
     // Re-running without --force fails safely
@@ -464,7 +472,8 @@ fn repo_init_layout_and_mod_kinds_produce_valid_json() {
         .assert()
         .success();
 
-    let layout_raw = fs::read_to_string(layout_dir.join("layouts/acme-dash.json")).expect("read layout");
+    let layout_raw =
+        fs::read_to_string(layout_dir.join("layouts/acme-dash.json")).expect("read layout");
     let layout_json: Value = serde_json::from_str(&layout_raw).expect("valid layout json");
     assert_eq!(layout_json["id"], Value::from("root"));
 

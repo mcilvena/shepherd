@@ -241,7 +241,11 @@ mod tests {
     #[test]
     fn save_creates_parent_dirs_and_round_trips() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("nested").join("shepherd").join("config.toml");
+        let path = dir
+            .path()
+            .join("nested")
+            .join("shepherd")
+            .join("config.toml");
 
         let cfg = Config {
             version: 1,
@@ -321,7 +325,10 @@ mod tests {
             cfg.get_key(ConfigKey::GithubHost).as_deref(),
             Some("github.acme.com")
         );
-        assert_eq!(cfg.get_key(ConfigKey::GitProtocol).as_deref(), Some("https"));
+        assert_eq!(
+            cfg.get_key(ConfigKey::GitProtocol).as_deref(),
+            Some("https")
+        );
         assert_eq!(
             cfg.get_key(ConfigKey::AllowedOrgs).as_deref(),
             Some("acme,acme-eng")
@@ -387,10 +394,7 @@ mod tests {
         // System non-empty allowlist cannot be bypassed by user config
         assert_eq!(effective.allowed_orgs, vec!["acme".to_string()]);
         // System had empty allowed_repos, so user's applies
-        assert_eq!(
-            effective.allowed_repos,
-            vec!["acme/team-herdr".to_string()]
-        );
+        assert_eq!(effective.allowed_repos, vec!["acme/team-herdr".to_string()]);
         // Repos merged with user overriding matching alias
         assert_eq!(effective.repos.len(), 2);
         assert_eq!(effective.repos[0].alias, "corp");

@@ -1,5 +1,8 @@
 # shepherd
 
+[![CI](https://github.com/mcilvena/shepherd/actions/workflows/ci.yml/badge.svg)](https://github.com/mcilvena/shepherd/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 A Rust CLI tool for safely managing and sharing [Herdr](https://herdr.dev) (`herdr-app`) layouts and mods via GitHub repositories across an engineering organization.
 
 ## Why Shepherd?
@@ -53,3 +56,11 @@ cargo run -- doctor
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture, safety model, and phased roadmap.
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and see [SECURITY.md](SECURITY.md) for reporting security vulnerabilities privately.
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

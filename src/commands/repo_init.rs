@@ -167,10 +167,7 @@ fn build_planned_files(
 
     match kind {
         RepoInitKind::Collection => {
-            files.push((
-                PathBuf::from("README.md"),
-                collection_readme_template(name),
-            ));
+            files.push((PathBuf::from("README.md"), collection_readme_template(name)));
             if with_example {
                 files.push((
                     PathBuf::from("example-panel/mods/example-panel/mod.json"),
@@ -468,8 +465,7 @@ mod tests {
             .iter()
             .find(|(p, _)| p == &PathBuf::from("layouts/acme-dash.json"))
             .expect("layout json present");
-        let parsed_layout: Value =
-            serde_json::from_str(&layout_json.1).expect("valid layout json");
+        let parsed_layout: Value = serde_json::from_str(&layout_json.1).expect("valid layout json");
         assert_eq!(parsed_layout["id"], "root");
     }
 }

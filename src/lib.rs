@@ -51,11 +51,15 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Inspect { .. } => Err(ShepherdError::NotImplemented { command: "inspect" }),
         Commands::Install { .. } => Err(ShepherdError::NotImplemented { command: "install" }),
         Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
-        Commands::Rollback { .. } => Err(ShepherdError::NotImplemented { command: "rollback" }),
+        Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
+            command: "rollback",
+        }),
         Commands::Remove { .. } => Err(ShepherdError::NotImplemented { command: "remove" }),
         Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
         Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
         Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
-        Commands::Validate { .. } => Err(ShepherdError::NotImplemented { command: "validate" }),
+        Commands::Validate { .. } => Err(ShepherdError::NotImplemented {
+            command: "validate",
+        }),
     }
 }

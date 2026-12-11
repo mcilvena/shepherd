@@ -153,11 +153,7 @@ pub fn run(paths: &AppPaths, action: ConfigCommand, json_output: bool) -> Result
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
-                println!(
-                    "Unset {} in {}",
-                    parsed_key.as_str(),
-                    config_path.display()
-                );
+                println!("Unset {} in {}", parsed_key.as_str(), config_path.display());
             }
         }
     }

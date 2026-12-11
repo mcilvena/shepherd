@@ -16,7 +16,12 @@ pub struct Cli {
     pub config_dir: Option<PathBuf>,
 
     /// Path to optional system-wide defaults config file.
-    #[arg(long, global = true, env = "SHEPHERD_SYSTEM_CONFIG", value_name = "PATH")]
+    #[arg(
+        long,
+        global = true,
+        env = "SHEPHERD_SYSTEM_CONFIG",
+        value_name = "PATH"
+    )]
     pub system_config: Option<PathBuf>,
 
     /// Emit machine-readable JSON output.

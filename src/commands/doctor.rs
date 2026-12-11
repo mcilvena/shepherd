@@ -87,7 +87,9 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
         );
         match (report.shipped_layouts, report.shipped_mods) {
             (Some(layouts), Some(mods)) => {
-                println!("  installed.json: found ({layouts} shipped layouts, {mods} shipped mods)");
+                println!(
+                    "  installed.json: found ({layouts} shipped layouts, {mods} shipped mods)"
+                );
             }
             _ => {
                 println!(
