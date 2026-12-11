@@ -407,21 +407,11 @@ pub fn unified_diff(old_label: &str, new_label: &str, old: &[u8], new: &[u8]) ->
     // Safe: `is_binary_bytes` already verified valid UTF-8 for both slices.
     let old_str = std::str::from_utf8(old).unwrap_or("");
     let new_str = std::str::from_utf8(new).unwrap_or("");
-    let old_lines = split_lines(old_str);
-    let new_lines = split_lines(new_str);
-    let old_no_eol = !old_str.is_empty() && !old_str.ends_with('\n');
-    let new_no_eol = !new_str.is_empty() && !new_str.ends_with('\n');
+    let old_lines = split_lines_with_eol(old_str);
+    let new_lines = split_lines_with_eol(new_str);
 
     let ops = myers_diff(&old_lines, &new_lines);
-    let text = format_unified_hunks(
-        old_label,
-        new_label,
-        &ops,
-        old_lines.len(),
-        new_lines.len(),
-        old_no_eol,
-        new_no_eol,
-    );
+    let text = format_unified_hunks(old_label, new_label, &ops);
 
     FileDiffOutput {
         is_binary: false,
@@ -434,36 +424,40 @@ fn is_binary_bytes(bytes: &[u8]) -> bool {
     bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
 }
 
-fn split_lines(s: &str) -> Vec<&str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiffLine<'a> {
+    text: &'a str,
+    has_eol: bool,
+}
+
+fn split_lines_with_eol(s: &str) -> Vec<DiffLine<'_>> {
     if s.is_empty() {
         Vec::new()
     } else {
-        let mut lines: Vec<&str> = s.split('\n').collect();
-        if s.ends_with('\n') {
-            lines.pop();
+        let mut raw: Vec<&str> = s.split('\n').collect();
+        let ends_with_nl = s.ends_with('\n');
+        if ends_with_nl {
+            raw.pop();
         }
-        lines
+        let len = raw.len();
+        raw.into_iter()
+            .enumerate()
+            .map(|(i, text)| DiffLine {
+                text,
+                has_eol: ends_with_nl || i + 1 < len,
+            })
+            .collect()
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Edit<'a> {
-    Keep {
-        old_idx: usize,
-        new_idx: usize,
-        line: &'a str,
-    },
-    Delete {
-        old_idx: usize,
-        line: &'a str,
-    },
-    Insert {
-        new_idx: usize,
-        line: &'a str,
-    },
+    Keep(DiffLine<'a>),
+    Delete(DiffLine<'a>),
+    Insert(DiffLine<'a>),
 }
 
-fn myers_diff<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<Edit<'a>> {
+fn myers_diff<'a>(old_lines: &[DiffLine<'a>], new_lines: &[DiffLine<'a>]) -> Vec<Edit<'a>> {
     let mut prefix = 0;
     let min_len = old_lines.len().min(new_lines.len());
     while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
@@ -479,59 +473,31 @@ fn myers_diff<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<Edit<'a>>
 
     let a = &old_lines[prefix..old_lines.len() - suffix];
     let b = &new_lines[prefix..new_lines.len() - suffix];
-    let middle_ops = myers_diff_middle(a, b, prefix, prefix);
+    let middle_ops = myers_diff_middle(a, b);
 
     let mut ops = Vec::with_capacity(prefix + middle_ops.len() + suffix);
-    for (idx, line) in old_lines.iter().take(prefix).enumerate() {
-        ops.push(Edit::Keep {
-            old_idx: idx,
-            new_idx: idx,
-            line,
-        });
+    for &line in old_lines.iter().take(prefix) {
+        ops.push(Edit::Keep(line));
     }
     ops.extend(middle_ops);
     let old_tail_start = old_lines.len() - suffix;
-    let new_tail_start = new_lines.len() - suffix;
-    for i in 0..suffix {
-        ops.push(Edit::Keep {
-            old_idx: old_tail_start + i,
-            new_idx: new_tail_start + i,
-            line: old_lines[old_tail_start + i],
-        });
+    for &line in &old_lines[old_tail_start..] {
+        ops.push(Edit::Keep(line));
     }
     ops
 }
 
-fn myers_diff_middle<'a>(
-    a: &[&'a str],
-    b: &[&'a str],
-    old_offset: usize,
-    new_offset: usize,
-) -> Vec<Edit<'a>> {
+fn myers_diff_middle<'a>(a: &[DiffLine<'a>], b: &[DiffLine<'a>]) -> Vec<Edit<'a>> {
     let n = a.len();
     let m = b.len();
     if n == 0 && m == 0 {
         return Vec::new();
     }
     if n == 0 {
-        return b
-            .iter()
-            .enumerate()
-            .map(|(j, line)| Edit::Insert {
-                new_idx: new_offset + j,
-                line,
-            })
-            .collect();
+        return b.iter().copied().map(Edit::Insert).collect();
     }
     if m == 0 {
-        return a
-            .iter()
-            .enumerate()
-            .map(|(i, line)| Edit::Delete {
-                old_idx: old_offset + i,
-                line,
-            })
-            .collect();
+        return a.iter().copied().map(Edit::Delete).collect();
     }
 
     let max = n + m;
@@ -591,36 +557,22 @@ fn myers_diff_middle<'a>(
         while x > prev_x && y > prev_y {
             x -= 1;
             y -= 1;
-            rev_ops.push(Edit::Keep {
-                old_idx: old_offset + x as usize,
-                new_idx: new_offset + y as usize,
-                line: a[x as usize],
-            });
+            rev_ops.push(Edit::Keep(a[x as usize]));
         }
 
         if x > prev_x {
             x -= 1;
-            rev_ops.push(Edit::Delete {
-                old_idx: old_offset + x as usize,
-                line: a[x as usize],
-            });
+            rev_ops.push(Edit::Delete(a[x as usize]));
         } else if y > prev_y {
             y -= 1;
-            rev_ops.push(Edit::Insert {
-                new_idx: new_offset + y as usize,
-                line: b[y as usize],
-            });
+            rev_ops.push(Edit::Insert(b[y as usize]));
         }
     }
 
     while x > 0 && y > 0 {
         x -= 1;
         y -= 1;
-        rev_ops.push(Edit::Keep {
-            old_idx: old_offset + x as usize,
-            new_idx: new_offset + y as usize,
-            line: a[x as usize],
-        });
+        rev_ops.push(Edit::Keep(a[x as usize]));
     }
 
     rev_ops.reverse();
@@ -635,21 +587,13 @@ fn format_range(start: usize, count: usize) -> String {
     }
 }
 
-fn format_unified_hunks(
-    old_label: &str,
-    new_label: &str,
-    ops: &[Edit<'_>],
-    old_len: usize,
-    new_len: usize,
-    old_no_eol: bool,
-    new_no_eol: bool,
-) -> String {
+fn format_unified_hunks(old_label: &str, new_label: &str, ops: &[Edit<'_>]) -> String {
     let change_indices: Vec<usize> = ops
         .iter()
         .enumerate()
         .filter_map(|(idx, op)| match op {
-            Edit::Keep { .. } => None,
-            Edit::Delete { .. } | Edit::Insert { .. } => Some(idx),
+            Edit::Keep(_) => None,
+            Edit::Delete(_) | Edit::Insert(_) => Some(idx),
         })
         .collect();
 
@@ -658,33 +602,6 @@ fn format_unified_hunks(
     let _ = writeln!(out, "+++ {new_label}");
 
     if change_indices.is_empty() {
-        // Only trailing newline differs.
-        if old_len > 0 && (old_no_eol || new_no_eol) {
-            let start = old_len.saturating_sub(DIFF_CONTEXT_LINES);
-            let ctx_count = old_len - start - 1;
-            let _ = writeln!(
-                out,
-                "@@ -{} +{} @@",
-                format_range(start + 1, old_len - start),
-                format_range(start + 1, new_len - start)
-            );
-            for op in &ops[start..ops.len() - 1] {
-                if let Edit::Keep { line, .. } = op {
-                    let _ = writeln!(out, " {line}");
-                }
-            }
-            if let Some(Edit::Keep { line, .. }) = ops.last() {
-                let _ = writeln!(out, "-{line}");
-                if old_no_eol {
-                    let _ = writeln!(out, "\\ No newline at end of file");
-                }
-                let _ = writeln!(out, "+{line}");
-                if new_no_eol {
-                    let _ = writeln!(out, "\\ No newline at end of file");
-                }
-            }
-            let _ = ctx_count;
-        }
         return out;
     }
 
@@ -713,11 +630,11 @@ fn format_unified_hunks(
         let slice = &ops[hunk_start..hunk_end];
         let old_count = slice
             .iter()
-            .filter(|op| matches!(op, Edit::Keep { .. } | Edit::Delete { .. }))
+            .filter(|op| matches!(op, Edit::Keep(_) | Edit::Delete(_)))
             .count();
         let new_count = slice
             .iter()
-            .filter(|op| matches!(op, Edit::Keep { .. } | Edit::Insert { .. }))
+            .filter(|op| matches!(op, Edit::Keep(_) | Edit::Insert(_)))
             .count();
 
         let old_start = compute_hunk_start(ops, hunk_start, old_count, true);
@@ -732,27 +649,21 @@ fn format_unified_hunks(
 
         for op in slice {
             match op {
-                Edit::Keep {
-                    old_idx,
-                    new_idx,
-                    line,
-                } => {
-                    let _ = writeln!(out, " {line}");
-                    if (*old_idx + 1 == old_len && old_no_eol)
-                        || (*new_idx + 1 == new_len && new_no_eol)
-                    {
+                Edit::Keep(line) => {
+                    let _ = writeln!(out, " {}", line.text);
+                    if !line.has_eol {
                         let _ = writeln!(out, "\\ No newline at end of file");
                     }
                 }
-                Edit::Delete { old_idx, line } => {
-                    let _ = writeln!(out, "-{line}");
-                    if *old_idx + 1 == old_len && old_no_eol {
+                Edit::Delete(line) => {
+                    let _ = writeln!(out, "-{}", line.text);
+                    if !line.has_eol {
                         let _ = writeln!(out, "\\ No newline at end of file");
                     }
                 }
-                Edit::Insert { new_idx, line } => {
-                    let _ = writeln!(out, "+{line}");
-                    if *new_idx + 1 == new_len && new_no_eol {
+                Edit::Insert(line) => {
+                    let _ = writeln!(out, "+{}", line.text);
+                    if !line.has_eol {
                         let _ = writeln!(out, "\\ No newline at end of file");
                     }
                 }
@@ -1190,6 +1101,14 @@ mod tests {
         assert!(bad_utf8.is_binary);
         assert!(!bad_utf8.has_changes);
         assert!(bad_utf8.text.is_empty());
+
+        let mixed_eol = unified_diff("a/eol", "b/eol", b"x\na", b"y\na\n");
+        assert!(!mixed_eol.is_binary);
+        assert!(mixed_eol.has_changes);
+        assert_eq!(
+            mixed_eol.text,
+            "--- a/eol\n+++ b/eol\n@@ -1,2 +1,2 @@\n-x\n-a\n\\ No newline at end of file\n+y\n+a\n"
+        );
     }
 
     #[test]
