@@ -3,6 +3,7 @@ pub mod doctor;
 pub mod inspect;
 pub mod install;
 pub mod list;
+pub mod remove;
 pub mod repo;
 pub mod repo_init;
 pub mod resolve;

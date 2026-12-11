@@ -81,7 +81,19 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
             command: "rollback",
         }),
-        Commands::Remove { .. } => Err(ShepherdError::NotImplemented { command: "remove" }),
+        Commands::Remove {
+            package,
+            force,
+            dry_run,
+        } => commands::remove::run(
+            &paths,
+            &package,
+            commands::remove::RemoveOptions {
+                force,
+                dry_run,
+                json_output: cli.json,
+            },
+        ),
         Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
         Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
         Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
