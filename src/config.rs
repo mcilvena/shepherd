@@ -142,6 +142,11 @@ pub fn save(path: &Path, config: &Config) -> Result<()> {
         return Err(err.into());
     }
 
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err.into());

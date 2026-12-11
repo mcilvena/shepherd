@@ -18,10 +18,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            ext: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
+            ext: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,7 +35,8 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package release archive
+      - name: Package Unix release archive
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -43,22 +50,37 @@ jobs:
           else
             shasum -a 256 "${archive}" > "${archive}.sha256"
           fi
+      - name: Package Windows release archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "shepherd-$env:GITHUB_REF_NAME-${{ matrix.target }}.zip"
+          $stage = Join-Path $env:RUNNER_TEMP "stage-${{ matrix.target }}"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\shepherd.exe" "$stage\shepherd.exe"
+          Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $archive" | Out-File -FilePath "$archive.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
-            shepherd-*.tar.gz
-            shepherd-*.tar.gz.sha256
+            shepherd-*.${{ matrix.ext }}
+            shepherd-*.${{ matrix.ext }}.sha256
 
   publish:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - run: cp install.sh install.ps1 dist/
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

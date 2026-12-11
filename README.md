@@ -11,6 +11,28 @@ Herdr stores its UI as files in `~/.config/herdr-app/` (`layouts/<name>.json`, `
 
 Shepherd provides a single-binary CLI to add shared GitHub repositories, inspect packages before installing, install/update/remove them safely with drift detection and rollback snapshots, and validate them with `herdr-app check`.
 
+## Installation
+
+**macOS, Linux, & Windows (Git Bash / WSL):**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mcilvena/shepherd/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/mcilvena/shepherd/main/install.ps1 | iex
+```
+
+**From source (Cargo):**
+
+```sh
+cargo install --git https://github.com/mcilvena/shepherd
+```
+
+Installer environment overrides: `SHEPHERD_VERSION` (default `latest`), `SHEPHERD_INSTALL_DIR` (default `~/.local/bin` on Unix/Git Bash, `%LOCALAPPDATA%\Programs\shepherd\bin` on PowerShell), and `SHEPHERD_REPO` (default `mcilvena/shepherd`).
+
 ## Design Highlights
 
 - **Convention-only repositories**: Works directly with Herdr's native folder layout (`layouts/<name>.json`, `mods/<name>/`, optional `keys.json`, `RECIPE.md`, `preview.png`) — no Shepherd-specific manifest required.

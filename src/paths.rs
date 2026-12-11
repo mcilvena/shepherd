@@ -25,6 +25,12 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
 fn default_system_config_path() -> PathBuf {
     if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/shepherd/config.toml")
+    } else if cfg!(target_os = "windows") {
+        let program_data = std::env::var_os("PROGRAMDATA")
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\ProgramData"));
+        PathBuf::from(program_data)
+            .join("shepherd")
+            .join("config.toml")
     } else {
         PathBuf::from("/etc/shepherd/config.toml")
     }
@@ -198,11 +204,14 @@ mod tests {
             Some(PathBuf::from("/xdg/cache")),
         );
 
-        assert_eq!(paths.config_dir, PathBuf::from("/xdg/cfg/shepherd"));
-        assert_eq!(paths.cache_dir, PathBuf::from("/xdg/cache/shepherd/repos"));
+        assert_eq!(paths.config_dir, Path::new("/xdg/cfg").join("shepherd"));
+        assert_eq!(
+            paths.cache_dir,
+            Path::new("/xdg/cache").join("shepherd").join("repos")
+        );
         assert_eq!(
             paths.backups_dir(),
-            PathBuf::from("/xdg/cache/shepherd/backups")
+            Path::new("/xdg/cache").join("shepherd").join("backups")
         );
     }
 
