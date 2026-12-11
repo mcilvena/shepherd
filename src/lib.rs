@@ -7,6 +7,8 @@ pub mod discovery;
 pub mod error;
 pub mod git;
 pub mod herdr;
+pub mod keys;
+pub mod lockfile;
 pub mod model;
 pub mod paths;
 
