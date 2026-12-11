@@ -1,0 +1,35 @@
+pub mod cli;
+pub mod commands;
+pub mod error;
+pub mod git;
+pub mod herdr;
+pub mod model;
+pub mod paths;
+
+use cli::{Cli, Commands, RepoCommand};
+use error::{Result, ShepardError};
+use paths::AppPaths;
+
+/// Execute a parsed CLI invocation.
+pub fn run(cli: Cli) -> Result<()> {
+    let paths = AppPaths::resolve(cli.herdr_home.as_deref(), cli.config_dir.as_deref());
+
+    match cli.command {
+        Commands::Doctor => commands::doctor::run(&paths, cli.json),
+        Commands::Repo { action } => {
+            let command = match action {
+                RepoCommand::Add { .. } => "repo add",
+                RepoCommand::List => "repo list",
+                RepoCommand::Remove { .. } => "repo remove",
+                RepoCommand::Sync { .. } => "repo sync",
+            };
+            Err(ShepardError::NotImplemented { command })
+        }
+        Commands::List { .. } => Err(ShepardError::NotImplemented { command: "list" }),
+        Commands::Inspect { .. } => Err(ShepardError::NotImplemented { command: "inspect" }),
+        Commands::Install { .. } => Err(ShepardError::NotImplemented { command: "install" }),
+        Commands::Update { .. } => Err(ShepardError::NotImplemented { command: "update" }),
+        Commands::Remove { .. } => Err(ShepardError::NotImplemented { command: "remove" }),
+        Commands::Status => Err(ShepardError::NotImplemented { command: "status" }),
+    }
+}

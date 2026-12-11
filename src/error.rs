@@ -1,0 +1,61 @@
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Domain and infrastructure errors for `shepard`.
+#[derive(Debug, Error)]
+pub enum ShepardError {
+    /// Herdr configuration directory was not found at the expected path.
+    #[error("herdr home directory not found: {0}")]
+    HerdrHomeNotFound(PathBuf),
+
+    /// Attempted to overwrite or remove a Herdr-shipped layout or mod.
+    #[error("cannot modify Herdr-shipped {kind} '{name}'")]
+    ShippedAssetProtected { kind: String, name: String },
+
+    /// Target layout or mod name already exists locally.
+    #[error("{kind} '{name}' already exists locally")]
+    Collision { kind: String, name: String },
+
+    /// Local files differ from the recorded lockfile checksums.
+    #[error("local modifications detected in '{name}': {paths:?}")]
+    LocalModifications { name: String, paths: Vec<PathBuf> },
+
+    /// Validation such as `herdr-app check` or schema checks failed.
+    #[error("validation failed for {target}: {details}")]
+    ValidationFailed { target: String, details: String },
+
+    /// Required or requested external CLI tool is unavailable.
+    #[error("required tool '{tool}' is unavailable: {hint}")]
+    ToolUnavailable {
+        tool: &'static str,
+        hint: &'static str,
+    },
+
+    /// A `git` subprocess exited with a non-zero status.
+    #[error("git command failed ({command}): {stderr}")]
+    GitFailed { command: String, stderr: String },
+
+    /// Subcommand is scaffolded but not yet implemented.
+    #[error("command '{command}' is not yet implemented")]
+    NotImplemented { command: &'static str },
+
+    /// Filesystem I/O failure.
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// JSON parsing or serialization failure.
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// TOML deserialization failure.
+    #[error("TOML parse error: {0}")]
+    TomlDe(#[from] toml::de::Error),
+
+    /// TOML serialization failure.
+    #[error("TOML serialize error: {0}")]
+    TomlSer(#[from] toml::ser::Error),
+}
+
+/// Convenience result type for `shepard`.
+pub type Result<T> = std::result::Result<T, ShepardError>;
