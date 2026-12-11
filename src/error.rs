@@ -109,6 +109,14 @@ pub enum ShepherdError {
     )]
     PackageRequired { repo: String, available: String },
 
+    /// Interactive confirmation is required (capabilities or `keys.json` merge) but cannot be obtained.
+    #[error("{reason}")]
+    ConfirmationRequired { reason: String },
+
+    /// User declined an interactive confirmation prompt.
+    #[error("operation cancelled: {reason}")]
+    Cancelled { reason: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

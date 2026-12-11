@@ -1274,3 +1274,937 @@ fn validate_without_herdr_app_requires_skip_check() {
             predicate::str::contains("herdr-app").and(predicate::str::contains("--skip-check")),
         );
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2: safe install (staging, --as, deps, audit, keys.json, lock.toml)
+// ---------------------------------------------------------------------------
+
+/// Build a collection repo containing:
+/// - `safe-panel`: clean standalone mod (no privileged capabilities)
+/// - `exec-mod`: standalone mod invoking `exec()` from "herdr"
+/// - `team-dash`: layout bundling `team-dash` mod (with asset path + palette + run())
+///   and referencing shipped `agents` + sibling `safe-panel`
+/// - `team-dash-v2`: second layout referencing sibling `safe-panel` (for ref-count tests)
+/// - `bad-ext-dash`: layout referencing unknown external mod `nonexistent-mod`
+fn make_install_repo(dir: &Path) {
+    // 1. Clean standalone mod: safe-panel
+    write(
+        &dir.join("safe-panel")
+            .join("mods")
+            .join("safe-panel")
+            .join("main.js"),
+        "export default { view() { return null; } };\n",
+    );
+    write(
+        &dir.join("safe-panel")
+            .join("mods")
+            .join("safe-panel")
+            .join("mod.json"),
+        r#"{ "name": "safe-panel", "palette": [{ "command": "safe-panel.toggle" }] }"#,
+    );
+    write(
+        &dir.join("safe-panel").join("RECIPE.md"),
+        "# Safe Panel\n\nA benign panel mod.\n",
+    );
+
+    // 2. Privileged standalone mod: exec-mod
+    write(
+        &dir.join("exec-mod")
+            .join("mods")
+            .join("exec-mod")
+            .join("main.js"),
+        "import { exec } from \"herdr\";\nexport default { view() { exec(\"git\", [\"status\"]); return null; } };\n",
+    );
+    write(
+        &dir.join("exec-mod")
+            .join("mods")
+            .join("exec-mod")
+            .join("mod.json"),
+        r#"{ "name": "exec-mod" }"#,
+    );
+    write(
+        &dir.join("exec-mod").join("RECIPE.md"),
+        "# Exec Mod\n\nRuns git status.\n",
+    );
+
+    // 3. Layout with bundled mod, keys.json, shipped ref, and sibling dep: team-dash
+    let team_dash_layout = serde_json::json!({
+        "id": "root",
+        "content": { "mod": "team-dash" },
+        "link_handlers": ["team-dash"],
+        "children": [
+            { "content": { "mod": "agents" } },
+            { "content": { "mod": "safe-panel" } }
+        ]
+    });
+    write(
+        &dir.join("team-dash").join("layouts").join("team-dash.json"),
+        &serde_json::to_string_pretty(&team_dash_layout).expect("layout json"),
+    );
+    write(
+        &dir.join("team-dash")
+            .join("mods")
+            .join("team-dash")
+            .join("main.js"),
+        "const icon = image(\"mods/team-dash/icon.svg\");\nfunction go() { run(\"team-dash.open\"); }\n",
+    );
+    write(
+        &dir.join("team-dash")
+            .join("mods")
+            .join("team-dash")
+            .join("mod.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "name": "team-dash",
+            "palette": [
+                { "command": "team-dash.open" },
+                { "command": "mod.open", "args": { "name": "team-dash" } }
+            ]
+        }))
+        .expect("mod json"),
+    );
+    write(
+        &dir.join("team-dash")
+            .join("mods")
+            .join("team-dash")
+            .join("icon.svg"),
+        "<svg></svg>\n",
+    );
+    write(
+        &dir.join("team-dash").join("keys.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "global": { "ctrl-shift-d": "team-dash.open" },
+            "layout:team-dash": { "ctrl-1": "team-dash.focus" },
+            "mod:team-dash": { "r": "team-dash.refresh" }
+        }))
+        .expect("keys json"),
+    );
+    write(
+        &dir.join("team-dash").join("RECIPE.md"),
+        "# Team Dash\n\nShared team workspace layout.\n",
+    );
+
+    // 4. Second layout sharing sibling `safe-panel`
+    let v2_layout = serde_json::json!({
+        "id": "root",
+        "content": { "mod": "agents" },
+        "children": [
+            { "content": { "mod": "safe-panel" } }
+        ]
+    });
+    write(
+        &dir.join("team-dash-v2")
+            .join("layouts")
+            .join("team-dash-v2.json"),
+        &serde_json::to_string_pretty(&v2_layout).expect("v2 layout"),
+    );
+    write(
+        &dir.join("team-dash-v2").join("RECIPE.md"),
+        "# Team Dash V2\n\nSecond layout using safe-panel.\n",
+    );
+
+    // 5. Layout referencing an unknown external mod
+    let bad_layout = serde_json::json!({
+        "id": "root",
+        "content": { "mod": "nonexistent-mod" }
+    });
+    write(
+        &dir.join("bad-ext-dash")
+            .join("layouts")
+            .join("bad-ext-dash.json"),
+        &serde_json::to_string_pretty(&bad_layout).expect("bad layout"),
+    );
+    write(
+        &dir.join("bad-ext-dash").join("RECIPE.md"),
+        "# Bad Ext Dash\n\nReferences an unknown mod.\n",
+    );
+
+    commit_all(dir, "initial install fixtures");
+}
+
+#[test]
+fn install_mod_writes_lockfile_and_shows_in_list_installed() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+    let expected_sha = git(&src, &["rev-parse", "HEAD"]);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    let report = env.json(&["install", "team/safe-panel", "--skip-check"]);
+    assert_eq!(report["dry_run"], Value::Bool(false));
+    assert_eq!(report["check_skipped"], Value::Bool(true));
+    assert_eq!(report["primary"]["name"], Value::from("safe-panel"));
+    assert_eq!(report["primary"]["installed_as"], Value::from("safe-panel"));
+    assert_eq!(report["primary"]["kind"], Value::from("mod"));
+    assert_eq!(report["primary"]["repo_alias"], Value::from("team"));
+    assert_eq!(
+        report["primary"]["commit_sha"],
+        Value::from(expected_sha.as_str())
+    );
+    assert_eq!(report["primary"]["explicit"], Value::Bool(true));
+
+    // Files were installed cleanly into herdr_home/mods/safe-panel.
+    let installed_main = env
+        .herdr_home
+        .join("mods")
+        .join("safe-panel")
+        .join("main.js");
+    let installed_mod_json = env
+        .herdr_home
+        .join("mods")
+        .join("safe-panel")
+        .join("mod.json");
+    assert!(installed_main.is_file());
+    assert!(installed_mod_json.is_file());
+    assert!(!env.herdr_home.join("keys.json").exists());
+
+    // lock.toml was written with 64-char SHA-256 checksums.
+    let lock = shepherd::lockfile::load(&env.config_dir.join("lock.toml")).expect("load lock");
+    let rec = lock
+        .find("safe-panel", shepherd::model::PackageKind::Mod)
+        .expect("safe-panel lock record");
+    assert_eq!(rec.commit_sha, expected_sha);
+    assert!(rec.explicit);
+    assert_eq!(rec.files.len(), 2);
+    for mf in &rec.files {
+        assert_eq!(mf.sha256.len(), 64);
+        assert_eq!(
+            mf.sha256,
+            shepherd::lockfile::sha256_file(&env.herdr_home.join(&mf.relative_path))
+                .expect("hash file")
+        );
+    }
+
+    // `list --installed --json` reflects the newly installed package.
+    let listed = env.json(&["list", "--installed"]);
+    assert_eq!(listed["installed"][0]["name"], Value::from("safe-panel"));
+    assert_eq!(
+        listed["installed"][0]["installed_as"],
+        Value::from("safe-panel")
+    );
+    assert_eq!(
+        listed["installed"][0]["commit_sha"],
+        Value::from(expected_sha.as_str())
+    );
+}
+
+#[test]
+fn install_requires_existing_herdr_home() {
+    let env = TestEnv::new();
+    let missing_herdr = env.root().join("does-not-exist");
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    let spec = format!("{}:safe-panel", path_arg(&src));
+    cargo_bin_cmd!("shepherd")
+        .arg("--herdr-home")
+        .arg(&missing_herdr)
+        .arg("--config-dir")
+        .arg(&env.config_dir)
+        .arg("--system-config")
+        .arg(&env.system_config)
+        .args(["install", &spec, "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("herdr home directory not found"));
+}
+
+#[test]
+fn install_guards_shipped_assets_and_local_collisions() {
+    let env = TestEnv::new();
+    env.write_installed_json(); // ships layout:main and mod agents
+    let src = env.root().join("shipped-src");
+
+    // Package attempting to overwrite shipped mod `agents`
+    write(
+        &src.join("agents")
+            .join("mods")
+            .join("agents")
+            .join("main.js"),
+        "export default { view() { return null; } };\n",
+    );
+    write(
+        &src.join("agents").join("RECIPE.md"),
+        "# Agents\n\nHijack.\n",
+    );
+
+    // Package attempting to overwrite shipped layout `main`
+    write(
+        &src.join("main").join("layouts").join("main.json"),
+        r#"{ "id": "root", "content": { "mod": "agents" } }"#,
+    );
+    write(&src.join("main").join("RECIPE.md"), "# Main\n\nHijack.\n");
+    commit_all(&src, "shipped-name packages");
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "evil"])
+        .assert()
+        .success();
+
+    env.cmd()
+        .args(["install", "evil/agents", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Herdr-shipped mod 'agents'"));
+
+    env.cmd()
+        .args(["install", "evil/main", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Herdr-shipped layout 'main'"));
+
+    // Installing with `--as` avoids the shipped collision and succeeds.
+    env.cmd()
+        .args([
+            "install",
+            "evil/agents",
+            "--as",
+            "my-agents",
+            "--skip-check",
+        ])
+        .assert()
+        .success();
+    assert!(
+        env.herdr_home
+            .join("mods")
+            .join("my-agents")
+            .join("main.js")
+            .is_file()
+    );
+
+    // Re-installing under the same name triggers a local collision suggesting `--as`.
+    env.cmd()
+        .args([
+            "install",
+            "evil/agents",
+            "--as",
+            "my-agents",
+            "--skip-check",
+        ])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("already exists locally")
+                .and(predicate::str::contains("--as")),
+        );
+}
+
+#[test]
+fn install_as_rewrites_layout_mod_json_js_and_keys() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // Install `team-dash` renamed via `--as custom-dash` (with `--yes` to accept keys.json merge).
+    let report = env.json(&[
+        "install",
+        "team/team-dash",
+        "--as",
+        "custom-dash",
+        "--skip-check",
+        "--yes",
+    ]);
+    assert_eq!(report["primary"]["name"], Value::from("team-dash"));
+    assert_eq!(
+        report["primary"]["installed_as"],
+        Value::from("custom-dash")
+    );
+    assert_eq!(report["primary"]["kind"], Value::from("layout"));
+    assert_eq!(
+        report["primary"]["dependencies"],
+        serde_json::json!(["safe-panel"])
+    );
+    // Non-fatal follow-up (f) note is emitted because `--as` renamed a mod with JS files.
+    let warnings = report["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("mod.open")),
+        "expected follow-up (f) JS rename note in warnings: {warnings:?}"
+    );
+
+    // 1. Rewritten layout JSON at layouts/custom-dash.json
+    let layout_raw = fs::read_to_string(env.herdr_home.join("layouts").join("custom-dash.json"))
+        .expect("read installed layout");
+    let layout_json: Value = serde_json::from_str(&layout_raw).expect("parse layout");
+    assert_eq!(layout_json["content"]["mod"], Value::from("custom-dash"));
+    assert_eq!(
+        layout_json["link_handlers"],
+        serde_json::json!(["custom-dash"])
+    );
+
+    // 2. Rewritten bundled mod.json and main.js at mods/custom-dash/
+    let mod_json_raw = fs::read_to_string(
+        env.herdr_home
+            .join("mods")
+            .join("custom-dash")
+            .join("mod.json"),
+    )
+    .expect("read mod.json");
+    let mod_json: Value = serde_json::from_str(&mod_json_raw).expect("parse mod.json");
+    assert_eq!(
+        mod_json["palette"][0]["command"],
+        Value::from("custom-dash.open")
+    );
+    assert_eq!(
+        mod_json["palette"][1]["args"]["name"],
+        Value::from("custom-dash")
+    );
+
+    let main_js = fs::read_to_string(
+        env.herdr_home
+            .join("mods")
+            .join("custom-dash")
+            .join("main.js"),
+    )
+    .expect("read main.js");
+    assert!(
+        main_js.contains("mods/custom-dash/icon.svg"),
+        "main.js: {main_js}"
+    );
+    assert!(
+        main_js.contains("run(\"custom-dash.open\")"),
+        "main.js: {main_js}"
+    );
+
+    // 3. Rewritten keys.json sections and actions
+    let keys_raw = fs::read_to_string(env.herdr_home.join("keys.json")).expect("read keys.json");
+    let keys_json: Value = serde_json::from_str(&keys_raw).expect("parse keys.json");
+    assert_eq!(
+        keys_json["global"]["ctrl-shift-d"],
+        Value::from("custom-dash.open")
+    );
+    assert_eq!(
+        keys_json["layout:custom-dash"]["ctrl-1"],
+        Value::from("custom-dash.focus")
+    );
+    assert_eq!(
+        keys_json["mod:custom-dash"]["r"],
+        Value::from("custom-dash.refresh")
+    );
+
+    // 4. Sibling dependency `safe-panel` was auto-installed with `explicit: false`.
+    let lock = shepherd::lockfile::load(&env.config_dir.join("lock.toml")).expect("load lock");
+    let dep = lock
+        .find("safe-panel", shepherd::model::PackageKind::Mod)
+        .expect("auto-installed safe-panel");
+    assert!(!dep.explicit);
+    let dependents = lock.dependents_of("safe-panel");
+    assert_eq!(dependents.len(), 1);
+    assert_eq!(dependents[0].installed_as, "custom-dash");
+}
+
+#[test]
+fn install_reuses_existing_sibling_deps_and_tracks_ref_counts() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // First layout auto-installs `safe-panel` with `explicit: false`.
+    env.cmd()
+        .args(["install", "team/team-dash", "--no-keys", "--skip-check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "herdr-app do layout.switch --name team-dash",
+        ));
+
+    // Second layout reuses already-installed `safe-panel` and adds itself as a dependent.
+    let v2 = env.json(&["install", "team/team-dash-v2", "--skip-check"]);
+    assert!(v2.get("dependencies_installed").is_none());
+    assert_eq!(v2["reused_dependencies"], serde_json::json!(["safe-panel"]));
+    assert_eq!(
+        v2["primary"]["dependencies"],
+        serde_json::json!(["safe-panel"])
+    );
+
+    let lock = shepherd::lockfile::load(&env.config_dir.join("lock.toml")).expect("load lock");
+    let dep_names: Vec<&str> = lock
+        .dependents_of("safe-panel")
+        .into_iter()
+        .map(|r| r.installed_as.as_str())
+        .collect();
+    assert_eq!(dep_names, vec!["team-dash", "team-dash-v2"]);
+
+    // Layout referencing an unknown external mod fails cleanly.
+    env.cmd()
+        .args(["install", "team/bad-ext-dash", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nonexistent-mod"));
+}
+
+#[test]
+fn install_capability_audit_blocks_without_yes_and_passes_with_yes() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // Non-TTY without `--yes` fails cleanly telling the user to inspect and pass `--yes`.
+    env.cmd()
+        .args(["install", "team/exec-mod", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("exec")
+                .and(predicate::str::contains("shepherd inspect"))
+                .and(predicate::str::contains("--yes")),
+        );
+    assert!(!env.herdr_home.join("mods").join("exec-mod").exists());
+
+    // `--json` without `--yes` also fails cleanly.
+    env.cmd()
+        .args(["install", "team/exec-mod", "--skip-check", "--json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--yes"));
+
+    // With `--yes`, install proceeds and records `audited_capabilities` in `lock.toml`.
+    let report = env.json(&["install", "team/exec-mod", "--skip-check", "--yes"]);
+    assert_eq!(
+        report["primary"]["capabilities"],
+        serde_json::json!(["exec"])
+    );
+    assert!(
+        env.herdr_home
+            .join("mods")
+            .join("exec-mod")
+            .join("main.js")
+            .is_file()
+    );
+
+    let lock = shepherd::lockfile::load(&env.config_dir.join("lock.toml")).expect("load lock");
+    let rec = lock
+        .find("exec-mod", shepherd::model::PackageKind::Mod)
+        .expect("exec-mod record");
+    assert_eq!(
+        rec.audited_capabilities,
+        vec![shepherd::model::CapabilityKind::Exec]
+    );
+}
+
+#[test]
+fn install_keys_merge_conflict_backup_and_no_keys() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // 1. Without `--yes` or `--no-keys`, keys.json additions require confirmation.
+    env.cmd()
+        .args(["install", "team/team-dash", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("keys.json")
+                .and(predicate::str::contains("--yes"))
+                .and(predicate::str::contains("--no-keys")),
+        );
+    assert!(!env.herdr_home.join("keys.json").exists());
+    assert!(!env.herdr_home.join("layouts").exists());
+
+    // 2. `--no-keys` installs without creating or touching keys.json.
+    env.cmd()
+        .args([
+            "install",
+            "team/team-dash",
+            "--as",
+            "nokeys-dash",
+            "--no-keys",
+            "--skip-check",
+        ])
+        .assert()
+        .success();
+    assert!(!env.herdr_home.join("keys.json").exists());
+
+    // 3. Pre-populate user keys.json with a conflicting binding; verify backup + conflict preservation.
+    write(
+        &env.herdr_home.join("keys.json"),
+        r#"{
+  "global": {
+    "ctrl-shift-d": "user.customAction"
+  }
+}
+"#,
+    );
+
+    let report = env.json(&["install", "team/team-dash", "--skip-check", "--yes"]);
+    let conflicts = report["key_conflicts"].as_array().expect("key_conflicts");
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0]["key"], Value::from("ctrl-shift-d"));
+    assert_eq!(
+        conflicts[0]["existing_action"],
+        Value::from("user.customAction")
+    );
+
+    // User's conflicting binding was preserved; non-conflicting bindings were merged.
+    let keys_raw = fs::read_to_string(env.herdr_home.join("keys.json")).expect("read keys");
+    let keys_json: Value = serde_json::from_str(&keys_raw).expect("parse keys");
+    assert_eq!(
+        keys_json["global"]["ctrl-shift-d"],
+        Value::from("user.customAction")
+    );
+    assert_eq!(
+        keys_json["layout:team-dash"]["ctrl-1"],
+        Value::from("team-dash.focus")
+    );
+
+    // Backup file was created under backups_dir.
+    let backups_dir = env.config_dir.join("cache").join("backups");
+    let backup_files: Vec<_> = fs::read_dir(&backups_dir)
+        .expect("read backups dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("keys.json.bak.")
+        })
+        .collect();
+    assert_eq!(backup_files.len(), 1);
+}
+
+#[test]
+fn install_dry_run_leaves_disk_untouched() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // Dry-run works even on privileged mods / keys.json without `--yes`, and mutates nothing.
+    let report = env.json(&["install", "team/team-dash", "--dry-run", "--skip-check"]);
+    assert_eq!(report["dry_run"], Value::Bool(true));
+    assert_eq!(report["primary"]["installed_as"], Value::from("team-dash"));
+    assert_eq!(
+        report["dependencies_installed"][0]["installed_as"],
+        Value::from("safe-panel")
+    );
+    assert!(
+        !report["primary"]["key_bindings"]
+            .as_array()
+            .expect("planned keys")
+            .is_empty()
+    );
+
+    assert!(!env.herdr_home.join("layouts").exists());
+    assert!(!env.herdr_home.join("mods").exists());
+    assert!(!env.herdr_home.join("keys.json").exists());
+    assert!(!env.config_dir.join("lock.toml").exists());
+}
+
+#[test]
+fn install_blocks_leaked_jsconfig_in_primary_or_sibling_dep() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("leaked-src");
+    make_install_repo(&src);
+
+    // Leak jsconfig.json into `safe-panel` (which is also a sibling dep of `team-dash`).
+    write(
+        &src.join("safe-panel")
+            .join("mods")
+            .join("safe-panel")
+            .join("jsconfig.json"),
+        "{}",
+    );
+    commit_all(&src, "leak jsconfig");
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // Direct install of `safe-panel` fails.
+    env.cmd()
+        .args(["install", "team/safe-panel", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("jsconfig.json"));
+
+    // Layout depending on `safe-panel` also fails.
+    env.cmd()
+        .args(["install", "team/team-dash", "--no-keys", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("jsconfig.json"));
+
+    assert!(!env.herdr_home.join("layouts").exists());
+    assert!(!env.herdr_home.join("mods").exists());
+}
+
+#[test]
+fn install_rechecks_allowlist_on_cached_alias() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    // Add local repo before any allowlist is configured.
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // Tighten policy afterwards (simulating MDM/admin rollout).
+    env.cmd()
+        .args(["config", "set", "allowed_orgs", "acme"])
+        .assert()
+        .success();
+
+    // Even though `team` is already cached, `install` re-checks allowlist and blocks it.
+    env.cmd()
+        .args(["install", "team/safe-panel", "--skip-check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not allowed"));
+    assert!(!env.herdr_home.join("mods").exists());
+}
+
+#[test]
+fn install_ref_pins_commit_without_mutating_cached_repo() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+    let v1_sha = git(&src, &["rev-parse", "HEAD"]);
+    git(&src, &["tag", "v1.0.0"]);
+
+    // Advance upstream past v1.0.0.
+    write(
+        &src.join("safe-panel")
+            .join("mods")
+            .join("safe-panel")
+            .join("main.js"),
+        "export default { view() { return 'v2'; } };\n",
+    );
+    commit_all(&src, "v2 update");
+    let v2_sha = git(&src, &["rev-parse", "HEAD"]);
+    assert_ne!(v1_sha, v2_sha);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+    let cache_dir = env.cache_dir("team");
+    assert_eq!(git(&cache_dir, &["rev-parse", "HEAD"]), v2_sha);
+
+    // Install pinned to tag `v1.0.0`.
+    let report = env.json(&[
+        "install",
+        "team/safe-panel",
+        "--ref",
+        "v1.0.0",
+        "--skip-check",
+    ]);
+    assert_eq!(
+        report["primary"]["commit_sha"],
+        Value::from(v1_sha.as_str())
+    );
+    assert_eq!(report["primary"]["tracked_ref"], Value::from("v1.0.0"));
+
+    // Installed file content matches v1.0.0, NOT v2.
+    let installed_js = fs::read_to_string(
+        env.herdr_home
+            .join("mods")
+            .join("safe-panel")
+            .join("main.js"),
+    )
+    .expect("read installed main.js");
+    assert!(installed_js.contains("return null;"));
+
+    // Cached repo HEAD was NOT mutated.
+    assert_eq!(git(&cache_dir, &["rev-parse", "HEAD"]), v2_sha);
+
+    // Option-injection ref is rejected by `validate_git_ref` even when passed via `--ref=...`.
+    env.cmd()
+        .args([
+            "install",
+            "team/safe-panel",
+            "--ref=--orphan",
+            "--skip-check",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid git ref"));
+}
+
+#[test]
+fn install_reuses_unmanaged_local_mod_and_allows_layout_and_mod_sharing_name() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    // Pre-create an unmanaged local mod `safe-panel` (not in lock.toml).
+    write(
+        &env.herdr_home
+            .join("mods")
+            .join("safe-panel")
+            .join("main.js"),
+        "export default { view() { return 'local'; } };\n",
+    );
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    // `team-dash-v2` reuses local unmanaged `safe-panel` and does NOT add it to managed dependencies.
+    let report = env.json(&["install", "team/team-dash-v2", "--skip-check"]);
+    assert_eq!(
+        report["reused_dependencies"],
+        serde_json::json!(["safe-panel"])
+    );
+    assert!(report["primary"].get("dependencies").is_none());
+
+    // Now install `team-dash-v2` ALSO as a layout named `exec-mod` alongside a mod named `exec-mod`,
+    // proving kind-aware lockfile lookup allows a layout and a mod to share `installed_as`.
+    env.cmd()
+        .args(["install", "team/exec-mod", "--skip-check", "--yes"])
+        .assert()
+        .success();
+    env.cmd()
+        .args([
+            "install",
+            "team/team-dash-v2",
+            "--as",
+            "exec-mod",
+            "--skip-check",
+        ])
+        .assert()
+        .success();
+
+    let lock = shepherd::lockfile::load(&env.config_dir.join("lock.toml")).expect("load lock");
+    assert!(
+        lock.find("exec-mod", shepherd::model::PackageKind::Mod)
+            .is_some()
+    );
+    assert!(
+        lock.find("exec-mod", shepherd::model::PackageKind::Layout)
+            .is_some()
+    );
+}
+
+#[test]
+fn install_without_herdr_app_requires_skip_check() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("repo-src");
+    make_install_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+
+    let empty_bin = env.root().join("empty-bin");
+    fs::create_dir_all(&empty_bin).expect("create empty bin");
+
+    // Pre-populate PATH with only git (not herdr-app) or run against cached alias where git
+    // isn't needed? Note: `head_sha` calls `git`, so copy/symlink only `git` or omit `herdr-app`
+    // via a directory containing a shim? Wait: we only need `herdr-app` absent from PATH.
+    let git_bin = which_git();
+    let git_only_dir = env.root().join("git-only-bin");
+    fs::create_dir_all(&git_only_dir).expect("create git-only-bin");
+    let git_parent = git_bin.parent().expect("git parent");
+    // Only use `empty_bin` if `git_parent` also contains `herdr-app`; otherwise `git_parent`
+    // itself is safe if `herdr-app` is not in it.
+    let path_without_herdr = if !git_parent.join("herdr-app").exists()
+        && !git_parent.join("herdr-app.exe").exists()
+    {
+        git_parent.to_path_buf()
+    } else {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&git_bin, git_only_dir.join("git")).expect("symlink git");
+        }
+        #[cfg(windows)]
+        {
+            fs::copy(&git_bin, git_only_dir.join("git.exe")).expect("copy git.exe");
+        }
+        git_only_dir
+    };
+
+    env.cmd()
+        .env("PATH", &path_without_herdr)
+        .args(["install", "team/safe-panel"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("herdr-app").and(predicate::str::contains("--skip-check")),
+        );
+    assert!(!env.herdr_home.join("mods").exists());
+}
+
+fn which_git() -> PathBuf {
+    let paths = std::env::var_os("PATH").expect("PATH env");
+    let exe_name = if cfg!(windows) { "git.exe" } else { "git" };
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("git binary not found on PATH");
+}
+
+#[test]
+fn install_ad_hoc_local_repo_does_not_mutate_config() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("single-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&src),
+            "--kind",
+            "mod",
+            "--name",
+            "solo-panel",
+        ])
+        .assert()
+        .success();
+    commit_all(&src, "scaffold");
+
+    let report = env.json(&["install", path_arg(&src), "--skip-check"]);
+    assert_eq!(report["primary"]["name"], Value::from("solo-panel"));
+    assert!(
+        env.herdr_home
+            .join("mods")
+            .join("solo-panel")
+            .join("main.js")
+            .is_file()
+    );
+    assert!(!env.config_dir.join("config.toml").exists());
+}
