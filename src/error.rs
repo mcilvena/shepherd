@@ -14,7 +14,9 @@ pub enum ShepherdError {
     ShippedAssetProtected { kind: String, name: String },
 
     /// Target layout or mod name already exists locally.
-    #[error("{kind} '{name}' already exists locally")]
+    #[error(
+        "{kind} '{name}' already exists locally (use --as <new-name> to install under a different name)"
+    )]
     Collision { kind: String, name: String },
 
     /// Local files differ from the recorded lockfile checksums.

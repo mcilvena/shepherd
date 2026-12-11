@@ -11,6 +11,8 @@ pub mod keys;
 pub mod lockfile;
 pub mod model;
 pub mod paths;
+pub mod rewrite;
+pub mod staging;
 
 use cli::{Cli, Commands};
 use error::{Result, ShepherdError};
