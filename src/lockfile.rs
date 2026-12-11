@@ -193,6 +193,17 @@ pub fn collect_managed_files(herdr_home: &Path, rel_paths: &[PathBuf]) -> Result
 }
 
 impl Lockfile {
+    /// Find an installed record by its local `installed_as` name and `PackageKind`.
+    ///
+    /// Prefer this over [`Self::find_by_installed_as`] whenever the kind is known, because
+    /// Herdr namespaces layouts (`layout:<name>`) separately from mods (`<name>`), allowing a
+    /// layout and a mod to share the same `installed_as` name.
+    pub fn find(&self, installed_as: &str, kind: PackageKind) -> Option<&InstalledRecord> {
+        self.installed
+            .iter()
+            .find(|record| record.installed_as == installed_as && record.kind == kind)
+    }
+
     /// Find an installed record by its local `installed_as` name.
     pub fn find_by_installed_as(&self, installed_as: &str) -> Option<&InstalledRecord> {
         self.installed
@@ -225,6 +236,15 @@ impl Lockfile {
                 .cmp(&b.installed_as)
                 .then_with(|| kind_sort_key(a.kind).cmp(&kind_sort_key(b.kind)))
         });
+    }
+
+    /// Remove and return the installed record matching `(installed_as, kind)`, if present.
+    pub fn remove(&mut self, installed_as: &str, kind: PackageKind) -> Option<InstalledRecord> {
+        let idx = self
+            .installed
+            .iter()
+            .position(|record| record.installed_as == installed_as && record.kind == kind)?;
+        Some(self.installed.remove(idx))
     }
 
     /// Remove and return the installed record matching `installed_as`, if present.
@@ -600,7 +620,8 @@ mod tests {
             .collect();
         assert_eq!(deps_after, vec!["zeta"]);
 
-        // Upsert with same installed_as but different kind keeps both entries
+        // Upsert with same installed_as but different kind keeps both entries,
+        // and kind-aware find/remove operate on each independently.
         lock.upsert(sample_record(
             "zeta",
             "zeta",
@@ -609,6 +630,22 @@ mod tests {
             vec![],
         ));
         assert_eq!(lock.installed.len(), 4);
+        assert_eq!(
+            lock.find("zeta", PackageKind::Layout).map(|r| r.kind),
+            Some(PackageKind::Layout)
+        );
+        assert_eq!(
+            lock.find("zeta", PackageKind::Mod).map(|r| r.kind),
+            Some(PackageKind::Mod)
+        );
+
+        let removed_mod = lock
+            .remove("zeta", PackageKind::Mod)
+            .expect("removed zeta mod");
+        assert_eq!(removed_mod.kind, PackageKind::Mod);
+        assert!(lock.find("zeta", PackageKind::Mod).is_none());
+        assert!(lock.find("zeta", PackageKind::Layout).is_some());
+        assert!(lock.remove("zeta", PackageKind::Mod).is_none());
 
         // Remove record
         let removed = lock.remove_record("alpha-custom").expect("removed");

@@ -377,7 +377,7 @@ pub fn remove_managed(
                 .is_some_and(|current| current == binding.action);
 
             if matches_action {
-                sec_map.remove(&binding.key);
+                sec_map.shift_remove(&binding.key);
                 removed += 1;
                 touched_sections.insert(binding.section.clone());
             }
@@ -394,7 +394,7 @@ pub fn remove_managed(
             .and_then(Value::as_object)
             .is_some_and(Map::is_empty)
         {
-            root.remove(&section);
+            root.shift_remove(&section);
         }
     }
 
@@ -837,5 +837,124 @@ mod tests {
         let after = read_json_value(&herdr_keys);
         assert_eq!(after["global"]["ctrl-1"], "user.concurrent");
         assert_eq!(after["global"]["ctrl-2"], "pkg.two");
+    }
+
+    #[test]
+    fn apply_merge_and_remove_managed_preserve_existing_key_and_section_order() {
+        let dir = TempDir::new().expect("tempdir");
+        let herdr_keys = dir.path().join("herdr").join("keys.json");
+        let backup_dir = dir.path().join("backups");
+        let pkg_keys = dir.path().join("pkg").join("keys.json");
+
+        // Deliberately non-alphabetical section and key ordering
+        write_json(
+            &herdr_keys,
+            r#"{
+  "terminal": {
+    "ctrl-z": "user.z",
+    "ctrl-m": "user.m",
+    "ctrl-a": "user.a"
+  },
+  "global": {
+    "alt-z": "user.global_z",
+    "alt-b": "user.global_b",
+    "alt-a": "user.global_a"
+  },
+  "layout:custom": {
+    "f9": "user.f9",
+    "f1": "user.f1"
+  }
+}"#,
+        );
+
+        write_json(
+            &pkg_keys,
+            r#"{
+  "global": {
+    "ctrl-p": "pkg.open"
+  },
+  "mod:pkg": {
+    "ctrl-r": "pkg.refresh"
+  }
+}"#,
+        );
+
+        let plan = plan_merge(&herdr_keys, &pkg_keys, None, &BTreeMap::new()).expect("plan");
+        let applied = apply_merge(&herdr_keys, &backup_dir, &plan).expect("apply");
+        assert_eq!(applied.len(), 2);
+
+        let after_apply = read_json_value(&herdr_keys);
+        let root_keys: Vec<&str> = after_apply
+            .as_object()
+            .expect("root obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            root_keys,
+            vec!["terminal", "global", "layout:custom", "mod:pkg"]
+        );
+
+        let terminal_keys: Vec<&str> = after_apply["terminal"]
+            .as_object()
+            .expect("terminal obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(terminal_keys, vec!["ctrl-z", "ctrl-m", "ctrl-a"]);
+
+        let global_keys: Vec<&str> = after_apply["global"]
+            .as_object()
+            .expect("global obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(global_keys, vec!["alt-z", "alt-b", "alt-a", "ctrl-p"]);
+
+        let layout_keys: Vec<&str> = after_apply["layout:custom"]
+            .as_object()
+            .expect("layout obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(layout_keys, vec!["f9", "f1"]);
+
+        // Now remove the first key of `terminal` (if managed) and the added bindings,
+        // verifying shift_remove preserves the exact order of all remaining keys & sections.
+        let mut to_remove = applied;
+        to_remove.push(ManagedKeyBinding {
+            section: "terminal".to_string(),
+            key: "ctrl-z".to_string(),
+            action: "user.z".to_string(),
+        });
+
+        let removed = remove_managed(&herdr_keys, &backup_dir, &to_remove).expect("remove");
+        assert_eq!(removed, 3);
+
+        let after_remove = read_json_value(&herdr_keys);
+        let root_keys_after: Vec<&str> = after_remove
+            .as_object()
+            .expect("root obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(root_keys_after, vec!["terminal", "global", "layout:custom"]);
+
+        let terminal_keys_after: Vec<&str> = after_remove["terminal"]
+            .as_object()
+            .expect("terminal obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // ctrl-m MUST remain before ctrl-a (swap_remove would have inverted them)
+        assert_eq!(terminal_keys_after, vec!["ctrl-m", "ctrl-a"]);
+
+        let global_keys_after: Vec<&str> = after_remove["global"]
+            .as_object()
+            .expect("global obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(global_keys_after, vec!["alt-z", "alt-b", "alt-a"]);
     }
 }
