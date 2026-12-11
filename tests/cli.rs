@@ -1,4 +1,6 @@
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
@@ -516,4 +518,759 @@ fn repo_init_rejects_invalid_name() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid package name"));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: repos, list, inspect, validate (fully offline, local git repos only)
+// ---------------------------------------------------------------------------
+
+/// Isolated Herdr home, Shepherd config dir, and (missing) system config under one temp root.
+struct TestEnv {
+    tmp: TempDir,
+    herdr_home: PathBuf,
+    config_dir: PathBuf,
+    system_config: PathBuf,
+}
+
+impl TestEnv {
+    fn new() -> Self {
+        let tmp = TempDir::new().expect("create temp root");
+        let herdr_home = tmp.path().join("herdr-home");
+        let config_dir = tmp.path().join("shepherd-config");
+        fs::create_dir_all(&herdr_home).expect("create herdr home");
+        let system_config = tmp.path().join("missing-system.toml");
+        Self {
+            tmp,
+            herdr_home,
+            config_dir,
+            system_config,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    /// A `shepherd` command with isolated global path flags already applied.
+    fn cmd(&self) -> assert_cmd::Command {
+        let mut cmd = cargo_bin_cmd!("shepherd");
+        cmd.arg("--herdr-home")
+            .arg(&self.herdr_home)
+            .arg("--config-dir")
+            .arg(&self.config_dir)
+            .arg("--system-config")
+            .arg(&self.system_config);
+        cmd
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self
+            .cmd()
+            .args(args)
+            .arg("--json")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap_or_else(|e| panic!("parse json for {args:?}: {e}"))
+    }
+
+    fn cache_dir(&self, alias: &str) -> PathBuf {
+        self.config_dir.join("cache").join("repos").join(alias)
+    }
+
+    fn write_installed_json(&self) {
+        fs::write(
+            self.herdr_home.join("installed.json"),
+            r#"{ "agents": { "main.js": "abc" }, "layout:main": { "json": "def" } }"#,
+        )
+        .expect("write installed.json");
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Shepherd Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn commit_all(dir: &Path, message: &str) {
+    if !dir.join(".git").exists() {
+        git(dir, &["init", "-q"]);
+    }
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", message]);
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().expect("parent dir")).expect("create parent dirs");
+    fs::write(path, content).expect("write file");
+}
+
+/// Collection repo with:
+/// - `dash`: layout bundling `dash-panel`, referencing sibling `pr-badge`, shipped `agents`,
+///   and unknown `mystery`.
+/// - `pr-badge`: standalone mod that imports and invokes `exec` from "herdr".
+fn make_collection_repo(dir: &Path) {
+    let layout = serde_json::json!({
+        "id": "root",
+        "content": { "mod": "dash-panel" },
+        "children": [
+            { "content": { "mod": "pr-badge" } },
+            { "content": { "mod": "agents" } },
+            { "content": { "mod": "mystery" } }
+        ]
+    });
+    write(
+        &dir.join("dash").join("layouts").join("dash.json"),
+        &serde_json::to_string_pretty(&layout).expect("layout json"),
+    );
+    write(
+        &dir.join("dash")
+            .join("mods")
+            .join("dash-panel")
+            .join("main.js"),
+        "export default { view() { return null; } };\n",
+    );
+    write(
+        &dir.join("dash").join("RECIPE.md"),
+        "# Dash\n\nA dashboard layout.\n",
+    );
+    write(
+        &dir.join("pr-badge")
+            .join("mods")
+            .join("pr-badge")
+            .join("main.js"),
+        "import { exec } from \"herdr\";\nexport default { view() { exec(\"gh\", [\"pr\", \"status\"]); return null; } };\n",
+    );
+    write(
+        &dir.join("pr-badge")
+            .join("mods")
+            .join("pr-badge")
+            .join("mod.json"),
+        "{ \"name\": \"pr-badge\" }\n",
+    );
+    write(
+        &dir.join("pr-badge").join("RECIPE.md"),
+        "# PR Badge\n\nShows pull request status.\n",
+    );
+    commit_all(dir, "initial packages");
+}
+
+fn path_arg(path: &Path) -> &str {
+    path.to_str().expect("utf8 path")
+}
+
+fn names_of(packages: &Value) -> Vec<String> {
+    packages
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|p| {
+            format!(
+                "{}/{}",
+                p["repo_alias"].as_str().expect("repo_alias"),
+                p["name"].as_str().expect("name")
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn repo_add_list_sync_remove_lifecycle() {
+    let env = TestEnv::new();
+    let src = env.root().join("team-src");
+    make_collection_repo(&src);
+
+    let added = env.json(&["repo", "add", path_arg(&src), "--alias", "team"]);
+    assert_eq!(added["alias"], Value::from("team"));
+    let first_sha = added["head_sha"].as_str().expect("head_sha").to_string();
+    assert_eq!(first_sha, git(&src, &["rev-parse", "HEAD"]));
+    assert!(env.cache_dir("team").join(".git").exists());
+
+    // Duplicate alias is rejected.
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    let listed = env.json(&["repo", "list"]);
+    let repos = listed["repos"].as_array().expect("repos array");
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["alias"], Value::from("team"));
+    assert_eq!(repos[0]["cached"], Value::Bool(true));
+    assert_eq!(repos[0]["head_sha"], Value::from(first_sha.as_str()));
+
+    // New upstream commit is picked up by sync.
+    write(
+        &src.join("pr-badge").join("RECIPE.md"),
+        "# PR Badge\n\nUpdated.\n",
+    );
+    commit_all(&src, "update recipe");
+    let new_sha = git(&src, &["rev-parse", "HEAD"]);
+
+    let synced = env.json(&["repo", "sync", "team"]);
+    let entry = &synced["synced"][0];
+    assert_eq!(entry["alias"], Value::from("team"));
+    assert_eq!(entry["updated"], Value::Bool(true));
+    assert_eq!(entry["previous_sha"], Value::from(first_sha.as_str()));
+    assert_eq!(entry["head_sha"], Value::from(new_sha.as_str()));
+
+    // Syncing an unknown alias fails cleanly.
+    env.cmd()
+        .args(["repo", "sync", "nope"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+
+    let removed = env.json(&["repo", "remove", "team"]);
+    assert_eq!(removed["cache_removed"], Value::Bool(true));
+    assert!(!env.cache_dir("team").exists());
+    let listed = env.json(&["repo", "list"]);
+    assert_eq!(listed["repos"], serde_json::json!([]));
+}
+
+#[test]
+fn repo_add_enforces_allowlist() {
+    let env = TestEnv::new();
+    let src = env.root().join("team-src");
+    make_collection_repo(&src);
+
+    env.cmd()
+        .args(["config", "set", "allowed_orgs", "acme"])
+        .assert()
+        .success();
+
+    // Local paths are rejected while an allowlist is active.
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not allowed"));
+
+    // Foreign hosts and orgs are rejected before any network access.
+    env.cmd()
+        .args(["repo", "add", "https://evil.example/acme/herdr"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not allowed"));
+    env.cmd()
+        .args(["repo", "add", "other-org/herdr"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("allowed_orgs"));
+
+    assert!(!env.cache_dir("team").exists());
+    let listed = env.json(&["repo", "list"]);
+    assert_eq!(listed["repos"], serde_json::json!([]));
+}
+
+#[test]
+fn list_installed_available_and_repo_filter() {
+    let env = TestEnv::new();
+    let team_src = env.root().join("team-src");
+    make_collection_repo(&team_src);
+    let other_src = env.root().join("other-src");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&other_src), "--with-example"])
+        .assert()
+        .success();
+    commit_all(&other_src, "scaffold");
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&team_src), "--alias", "team"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["repo", "add", path_arg(&other_src), "--alias", "other"])
+        .assert()
+        .success();
+
+    // A configured-but-unsynced repo is reported, not fatal.
+    fs::remove_dir_all(env.cache_dir("other")).expect("drop other cache");
+
+    let lock = r#"
+version = 1
+
+[[installed]]
+name = "pr-badge"
+installed_as = "pr-badge"
+kind = "mod"
+repo_alias = "team"
+repo_rel_path = "pr-badge"
+commit_sha = "0123456789abcdef0123456789abcdef01234567"
+files = []
+key_bindings = []
+"#;
+    write(&env.config_dir.join("lock.toml"), lock);
+
+    // --installed only
+    let installed = env.json(&["list", "--installed"]);
+    assert!(installed.get("available").is_none());
+    assert_eq!(installed["installed"][0]["name"], Value::from("pr-badge"));
+    assert_eq!(installed["installed"][0]["repo_alias"], Value::from("team"));
+    assert_eq!(installed["installed"][0]["explicit"], Value::Bool(true));
+
+    // --available only
+    let available = env.json(&["list", "--available"]);
+    assert!(available.get("installed").is_none());
+    let names = names_of(&available["available"]);
+    assert_eq!(names, vec!["team/dash", "team/pr-badge"]);
+    assert_eq!(available["available"][0]["kind"], Value::from("layout"));
+    assert_eq!(
+        available["available"][0]["summary"],
+        Value::from("Dash — A dashboard layout.")
+    );
+    let repos = available["repos"].as_array().expect("repos");
+    let other = repos
+        .iter()
+        .find(|r| r["alias"] == "other")
+        .expect("other repo entry");
+    assert_eq!(other["cached"], Value::Bool(false));
+
+    // Default shows both sections; human output flags the unsynced repo.
+    let both = env.json(&["list"]);
+    assert!(both["installed"].is_array());
+    assert!(both["available"].is_array());
+    env.cmd().arg("list").assert().success().stdout(
+        predicate::str::contains("Installed:")
+            .and(predicate::str::contains("team/pr-badge [mod]"))
+            .and(predicate::str::contains("shepherd repo sync other")),
+    );
+
+    // Resync `other`, then filter by alias.
+    env.cmd().args(["repo", "sync", "other"]).assert().success();
+    let filtered = env.json(&["list", "--repo", "other"]);
+    assert_eq!(
+        names_of(&filtered["available"]),
+        vec!["other/example-panel"]
+    );
+    assert_eq!(filtered["installed"], serde_json::json!([]));
+    let filtered_team = env.json(&["list", "--available", "--repo", "team"]);
+    assert_eq!(
+        names_of(&filtered_team["available"]),
+        vec!["team/dash", "team/pr-badge"]
+    );
+
+    env.cmd()
+        .args(["list", "--repo", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("'missing' not found"));
+}
+
+#[test]
+fn inspect_resolves_default_repo_alias_and_ad_hoc_sources() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("team-src");
+    make_collection_repo(&src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&src), "--alias", "team"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["config", "set", "default_repo", "team"])
+        .assert()
+        .success();
+    let config_before = fs::read_to_string(env.config_dir.join("config.toml")).expect("config");
+
+    // Bare name via default_repo; layout mod refs are classified.
+    let dash = env.json(&["inspect", "dash"]);
+    assert_eq!(dash["name"], Value::from("dash"));
+    assert_eq!(dash["kind"], Value::from("layout"));
+    assert_eq!(dash["repo"], Value::from("team"));
+    assert_eq!(dash["source"], Value::from("configured"));
+    assert_eq!(dash["error_count"], Value::from(0));
+    assert_eq!(
+        dash["layout_file"],
+        Value::from(
+            Path::new("dash")
+                .join("layouts")
+                .join("dash.json")
+                .to_str()
+                .expect("utf8")
+        )
+    );
+    assert_eq!(
+        dash["recipe_summary"],
+        Value::from("Dash — A dashboard layout.")
+    );
+    let refs: Vec<(String, String)> = dash["layout_mod_refs"]
+        .as_array()
+        .expect("refs")
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().expect("name").to_string(),
+                r["source"].as_str().expect("source").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refs,
+        vec![
+            ("agents".to_string(), "shipped".to_string()),
+            ("dash-panel".to_string(), "bundled".to_string()),
+            ("mystery".to_string(), "external".to_string()),
+            ("pr-badge".to_string(), "sibling".to_string()),
+        ]
+    );
+    let sibling = dash["layout_mod_refs"]
+        .as_array()
+        .expect("refs")
+        .iter()
+        .find(|r| r["name"] == "pr-badge")
+        .expect("pr-badge ref");
+    assert_eq!(sibling["provided_by"], Value::from("pr-badge"));
+    assert_eq!(dash["capabilities"], serde_json::json!([]));
+
+    // <alias>/<pkg>; capability findings are surfaced.
+    let badge = env.json(&["inspect", "team/pr-badge"]);
+    assert_eq!(badge["kind"], Value::from("mod"));
+    assert_eq!(badge["capabilities"], serde_json::json!(["exec"]));
+    let findings = badge["findings"].as_array().expect("findings");
+    assert!(!findings.is_empty());
+    assert!(findings.iter().all(|f| f["kind"] == "exec"));
+    assert_eq!(
+        badge["commit_sha"],
+        Value::from(git(&src, &["rev-parse", "HEAD"]).as_str())
+    );
+
+    env.cmd()
+        .args(["inspect", "team/pr-badge"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("Package:  pr-badge (mod)")
+                .and(predicate::str::contains("Capabilities: exec"))
+                .and(predicate::str::contains("[exec]")),
+        );
+    env.cmd()
+        .args(["inspect", "dash"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("Layout mod references:")
+                .and(predicate::str::contains("mystery: EXTERNAL")),
+        );
+
+    // Unknown packages report what is available.
+    env.cmd()
+        .args(["inspect", "team/nope"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found").and(predicate::str::contains("pr-badge")));
+
+    // Ad-hoc local repo path with an explicit package selector.
+    let ad_hoc_spec = format!("{}:pr-badge", path_arg(&src));
+    let ad_hoc = env.json(&["inspect", &ad_hoc_spec]);
+    assert_eq!(ad_hoc["source"], Value::from("ad_hoc"));
+    assert_eq!(ad_hoc["name"], Value::from("pr-badge"));
+    assert_eq!(ad_hoc["capabilities"], serde_json::json!(["exec"]));
+
+    // Ad-hoc collection without a selector lists available packages.
+    env.cmd()
+        .args(["inspect", path_arg(&src)])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("multiple packages")
+                .and(predicate::str::contains("dash, pr-badge")),
+        );
+
+    // Ad-hoc single-package repo without a selector picks its only package.
+    let single = env.root().join("single-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&single),
+            "--kind",
+            "mod",
+            "--name",
+            "solo-mod",
+        ])
+        .assert()
+        .success();
+    commit_all(&single, "scaffold");
+    let solo = env.json(&["inspect", path_arg(&single)]);
+    assert_eq!(solo["name"], Value::from("solo-mod"));
+    assert_eq!(solo["repo_rel_path"], Value::from("."));
+
+    // Ad-hoc inspection never mutates config.toml.
+    let config_after = fs::read_to_string(env.config_dir.join("config.toml")).expect("config");
+    assert_eq!(config_before, config_after);
+}
+
+#[test]
+fn inspect_bare_name_reports_ambiguity_and_unsynced_repos() {
+    let env = TestEnv::new();
+    let team_src = env.root().join("team-src");
+    make_collection_repo(&team_src);
+    let other_src = env.root().join("other-src");
+    make_collection_repo(&other_src);
+
+    env.cmd()
+        .args(["repo", "add", path_arg(&team_src), "--alias", "team"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["repo", "add", path_arg(&other_src), "--alias", "other"])
+        .assert()
+        .success();
+
+    env.cmd()
+        .args(["inspect", "pr-badge"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("ambiguous")
+                .and(predicate::str::contains("team/pr-badge"))
+                .and(predicate::str::contains("other/pr-badge")),
+        );
+
+    // default_repo disambiguates.
+    env.cmd()
+        .args(["config", "set", "default_repo", "other"])
+        .assert()
+        .success();
+    let resolved = env.json(&["inspect", "pr-badge"]);
+    assert_eq!(resolved["repo"], Value::from("other"));
+
+    // An alias whose cache is missing asks the user to sync it.
+    fs::remove_dir_all(env.cache_dir("team")).expect("drop team cache");
+    env.cmd()
+        .args(["inspect", "team/pr-badge"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("shepherd repo sync team"));
+}
+
+#[test]
+fn inspect_ad_hoc_enforces_allowlist() {
+    let env = TestEnv::new();
+    let src = env.root().join("team-src");
+    make_collection_repo(&src);
+    env.cmd()
+        .args(["config", "set", "allowed_orgs", "acme"])
+        .assert()
+        .success();
+
+    let spec = format!("{}:pr-badge", path_arg(&src));
+    env.cmd()
+        .args(["inspect", &spec])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not allowed"));
+    env.cmd()
+        .args(["inspect", "https://evil.example/acme/herdr:pkg"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not allowed"));
+}
+
+#[test]
+fn validate_passes_on_example_repo_with_skip_check() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("company-herdr");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&repo), "--with-example"])
+        .assert()
+        .success();
+
+    cargo_bin_cmd!("shepherd")
+        .args(["validate", path_arg(&repo), "--skip-check"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("example-panel [mod]")
+                .and(predicate::str::contains("skipped"))
+                .and(predicate::str::contains("Result: passed")),
+        );
+
+    let out = cargo_bin_cmd!("shepherd")
+        .args(["validate", path_arg(&repo), "--skip-check", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: Value = serde_json::from_slice(&out).expect("parse validate json");
+    assert_eq!(report["passed"], Value::Bool(true));
+    assert_eq!(report["error_count"], Value::from(0));
+    assert_eq!(report["layout_kind"], Value::from("collection"));
+    assert_eq!(report["check_skipped"], Value::Bool(true));
+    assert_eq!(report["packages"][0]["name"], Value::from("example-panel"));
+    assert!(report["packages"][0]["capabilities"].is_array());
+}
+
+#[test]
+fn validate_reports_capabilities_per_package() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("pkgs");
+    make_collection_repo(&repo);
+
+    let out = cargo_bin_cmd!("shepherd")
+        .args(["validate", path_arg(&repo), "--skip-check", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: Value = serde_json::from_slice(&out).expect("parse validate json");
+    let packages = report["packages"].as_array().expect("packages");
+    let badge = packages
+        .iter()
+        .find(|p| p["name"] == "pr-badge")
+        .expect("pr-badge");
+    assert_eq!(badge["capabilities"], serde_json::json!(["exec"]));
+}
+
+fn validate_failure_json(repo: &Path) -> Value {
+    let out = cargo_bin_cmd!("shepherd")
+        .args(["validate", path_arg(repo), "--skip-check", "--json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("validation failed"))
+        .get_output()
+        .stdout
+        .clone();
+    let report: Value = serde_json::from_slice(&out).expect("parse validate json");
+    assert_eq!(report["passed"], Value::Bool(false));
+    assert!(report["error_count"].as_u64().expect("error_count") >= 1);
+    report
+}
+
+fn issue_messages(report: &Value) -> Vec<String> {
+    report["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .filter(|i| i["severity"] == "error")
+        .map(|i| {
+            format!(
+                "{}: {}",
+                i["path"].as_str().expect("path"),
+                i["message"].as_str().expect("message")
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn validate_fails_on_leaked_jsconfig() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("company-herdr");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&repo), "--with-example", "--no-git"])
+        .assert()
+        .success();
+    write(
+        &repo
+            .join("example-panel")
+            .join("mods")
+            .join("example-panel")
+            .join("jsconfig.json"),
+        "{}",
+    );
+
+    let report = validate_failure_json(&repo);
+    let messages = issue_messages(&report);
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("jsconfig.json") && m.contains("Herdr-generated")),
+        "issues: {messages:?}"
+    );
+
+    cargo_bin_cmd!("shepherd")
+        .args(["validate", path_arg(&repo), "--skip-check"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("ERROR").and(predicate::str::contains("Result: FAILED")));
+}
+
+#[test]
+fn validate_fails_on_invalid_json() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("company-herdr");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&repo), "--with-example", "--no-git"])
+        .assert()
+        .success();
+    write(
+        &repo
+            .join("example-panel")
+            .join("mods")
+            .join("example-panel")
+            .join("mod.json"),
+        "{ not json",
+    );
+
+    let report = validate_failure_json(&repo);
+    let messages = issue_messages(&report);
+    assert!(
+        messages.iter().any(|m| m.contains("invalid mod.json")),
+        "issues: {messages:?}"
+    );
+}
+
+#[test]
+fn validate_fails_on_repo_without_packages() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("empty");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&repo), "--no-git"])
+        .assert()
+        .success();
+
+    let report = validate_failure_json(&repo);
+    assert_eq!(report["packages"], serde_json::json!([]));
+    assert!(
+        issue_messages(&report)
+            .iter()
+            .any(|m| m.contains("no Herdr packages found"))
+    );
+}
+
+#[test]
+fn validate_without_herdr_app_requires_skip_check() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("company-herdr");
+    cargo_bin_cmd!("shepherd")
+        .args(["repo-init", path_arg(&repo), "--with-example", "--no-git"])
+        .assert()
+        .success();
+    let empty_bin = tmp.path().join("empty-bin");
+    fs::create_dir_all(&empty_bin).expect("create empty bin dir");
+
+    cargo_bin_cmd!("shepherd")
+        .env("PATH", &empty_bin)
+        .args(["validate", path_arg(&repo)])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("herdr-app").and(predicate::str::contains("--skip-check")),
+        );
 }
