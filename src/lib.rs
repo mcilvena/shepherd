@@ -42,8 +42,12 @@ pub fn run(cli: Cli) -> Result<()> {
             force,
             cli.json,
         ),
-        Commands::List { .. } => Err(ShepherdError::NotImplemented { command: "list" }),
-        Commands::Inspect { .. } => Err(ShepherdError::NotImplemented { command: "inspect" }),
+        Commands::List {
+            installed,
+            available,
+            repo,
+        } => commands::list::run(&paths, installed, available, repo.as_deref(), cli.json),
+        Commands::Inspect { package } => commands::inspect::run(&paths, &package, cli.json),
         Commands::Install { .. } => Err(ShepherdError::NotImplemented { command: "install" }),
         Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
         Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
@@ -53,8 +57,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
         Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
         Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
-        Commands::Validate { .. } => Err(ShepherdError::NotImplemented {
-            command: "validate",
-        }),
+        Commands::Validate { path, skip_check } => {
+            commands::validate::run(&path, skip_check, cli.json)
+        }
     }
 }

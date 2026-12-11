@@ -417,7 +417,7 @@ pub fn derive_default_alias(remote: &str) -> Result<String> {
     Ok(cleaned)
 }
 
-fn is_default_repo(default_repo: Option<&str>, repo: &RepoSource) -> bool {
+pub(crate) fn is_default_repo(default_repo: Option<&str>, repo: &RepoSource) -> bool {
     let Some(default_val) = default_repo.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -443,7 +443,7 @@ fn strip_dot_git(s: &str) -> &str {
     }
 }
 
-fn short_sha(sha: &str) -> &str {
+pub(crate) fn short_sha(sha: &str) -> &str {
     if sha.len() >= 7 { &sha[..7] } else { sha }
 }
 
