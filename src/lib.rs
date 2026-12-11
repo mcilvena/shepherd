@@ -27,6 +27,22 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             Err(ShepardError::NotImplemented { command })
         }
+        Commands::RepoInit {
+            path,
+            kind,
+            name,
+            with_example,
+            no_git,
+            force,
+        } => commands::repo_init::run(
+            &path,
+            kind,
+            name.as_deref(),
+            with_example,
+            no_git,
+            force,
+            cli.json,
+        ),
         Commands::List { .. } => Err(ShepardError::NotImplemented { command: "list" }),
         Commands::Inspect { .. } => Err(ShepardError::NotImplemented { command: "inspect" }),
         Commands::Install { .. } => Err(ShepardError::NotImplemented { command: "install" }),

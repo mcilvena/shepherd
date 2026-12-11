@@ -24,6 +24,7 @@ shepard config show             Display effective configuration
 shepard config get <key>        Read a config value (e.g. default_repo)
 shepard config set <key> <val>  Set a config value (e.g. default_repo acme/herdr-packages)
 shepard config unset <key>      Clear a config value
+shepard repo-init [path]        Bootstrap a Herdr layout/mod repository (--kind collection|layout|mod)
 shepard repo add <remote>       Register a shared GitHub/Git repository
 shepard repo list               List configured repositories
 shepard repo sync [alias]       Fetch latest commits for configured repos
@@ -38,7 +39,7 @@ shepard status                  Show managed packages and local drift
 
 Configuration lives in `~/.config/shepard/config.toml` (override via `SHEPARD_CONFIG_DIR` or `--config-dir`), including `default_repo` for pointing an engineering org at a central shared repository.
 
-> **Note:** Currently `shepard doctor` and `shepard config` are functional; the remaining subcommands are wired in the CLI skeleton pending the design review in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Note:** Currently `shepard doctor`, `shepard config`, and `shepard repo-init` are functional; the remaining subcommands are wired in the CLI skeleton pending the design review in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 

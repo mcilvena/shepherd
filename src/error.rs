@@ -52,6 +52,14 @@ pub enum ShepardError {
     #[error("invalid value for config key '{key}': {reason}")]
     InvalidConfigValue { key: String, reason: String },
 
+    /// Target file already exists when scaffolding without `--force`.
+    #[error("target file already exists: {0} (use --force to overwrite)")]
+    TargetExists(PathBuf),
+
+    /// Invalid package or repository name.
+    #[error("invalid package name '{name}': {reason}")]
+    InvalidPackageName { name: String, reason: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

@@ -14,6 +14,7 @@ fn help_lists_core_subcommands() {
         .stdout(
             predicate::str::contains("config")
                 .and(predicate::str::contains("repo"))
+                .and(predicate::str::contains("repo-init"))
                 .and(predicate::str::contains("list"))
                 .and(predicate::str::contains("inspect"))
                 .and(predicate::str::contains("install"))
@@ -277,4 +278,107 @@ fn config_set_rejects_unknown_key() {
             predicate::str::contains("unknown config key")
                 .and(predicate::str::contains("default_repo")),
         );
+}
+
+#[test]
+fn repo_init_collection_and_example_work() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo_dir = tmp.path().join("company-herdr");
+    let repo_arg = repo_dir.to_str().expect("utf8 path");
+
+    let out = cargo_bin_cmd!("shepard")
+        .args(["repo-init", repo_arg, "--with-example", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let json: Value = serde_json::from_slice(&out).expect("parse repo-init json");
+    assert_eq!(json["kind"], Value::from("collection"));
+    assert_eq!(json["name"], Value::from("company-herdr"));
+    assert_eq!(json["git_initialized"], Value::Bool(true));
+
+    assert!(repo_dir.join(".git").is_dir());
+    assert!(repo_dir.join(".gitignore").is_file());
+    assert!(repo_dir.join("README.md").is_file());
+    assert!(repo_dir.join("example-panel/mods/example-panel/mod.json").is_file());
+    assert!(repo_dir.join("example-panel/mods/example-panel/main.js").is_file());
+    assert!(repo_dir.join("example-panel/RECIPE.md").is_file());
+
+    // Re-running without --force fails safely
+    cargo_bin_cmd!("shepard")
+        .args(["repo-init", repo_arg])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    // Re-running with --force succeeds
+    cargo_bin_cmd!("shepard")
+        .args(["repo-init", repo_arg, "--force", "--no-git"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn repo_init_layout_and_mod_kinds_produce_valid_json() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    let layout_dir = tmp.path().join("layout-repo");
+    cargo_bin_cmd!("shepard")
+        .args([
+            "repo-init",
+            layout_dir.to_str().expect("utf8 path"),
+            "--kind",
+            "layout",
+            "--name",
+            "acme-dash",
+            "--no-git",
+        ])
+        .assert()
+        .success();
+
+    let layout_raw = fs::read_to_string(layout_dir.join("layouts/acme-dash.json")).expect("read layout");
+    let layout_json: Value = serde_json::from_str(&layout_raw).expect("valid layout json");
+    assert_eq!(layout_json["id"], Value::from("root"));
+
+    let layout_mod_raw =
+        fs::read_to_string(layout_dir.join("mods/acme-dash/mod.json")).expect("read layout mod");
+    let _: Value = serde_json::from_str(&layout_mod_raw).expect("valid mod.json");
+
+    let mod_dir = tmp.path().join("mod-repo");
+    cargo_bin_cmd!("shepard")
+        .args([
+            "repo-init",
+            mod_dir.to_str().expect("utf8 path"),
+            "--kind",
+            "mod",
+            "--name",
+            "pr-badge",
+            "--no-git",
+        ])
+        .assert()
+        .success();
+
+    assert!(mod_dir.join("mods/pr-badge/mod.json").is_file());
+    assert!(mod_dir.join("mods/pr-badge/main.js").is_file());
+    assert!(mod_dir.join("RECIPE.md").is_file());
+}
+
+#[test]
+fn repo_init_rejects_invalid_name() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo_dir = tmp.path().join("bad-repo");
+
+    cargo_bin_cmd!("shepard")
+        .args([
+            "repo-init",
+            repo_dir.to_str().expect("utf8 path"),
+            "--name",
+            "../evil",
+            "--no-git",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid package name"));
 }

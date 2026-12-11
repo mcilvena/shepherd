@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::Serialize;
 
 /// CLI tool for safely managing and sharing Herdr layouts and mods via GitHub repositories.
 #[derive(Debug, Parser)]
@@ -37,6 +38,27 @@ pub enum Commands {
     Repo {
         #[command(subcommand)]
         action: RepoCommand,
+    },
+    /// Bootstrap a convention-compliant Herdr layout/mod repository.
+    RepoInit {
+        /// Target directory to initialize.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Repository template kind to scaffold.
+        #[arg(long, value_enum, default_value_t = RepoInitKind::Collection)]
+        kind: RepoInitKind,
+        /// Package or repository name (defaults to directory name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Include an example mod package when initializing a collection repo.
+        #[arg(long)]
+        with_example: bool,
+        /// Skip running `git init`.
+        #[arg(long)]
+        no_git: bool,
+        /// Overwrite existing scaffold files.
+        #[arg(long)]
+        force: bool,
     },
     /// List installed and/or available layouts and mods.
     List {
@@ -104,6 +126,18 @@ pub enum Commands {
     Status,
     /// Check local environment, external tools, and Herdr installation.
     Doctor,
+}
+
+/// Template kind for `shepard repo-init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepoInitKind {
+    /// Multi-package shared repository (recommended for teams/orgs).
+    Collection,
+    /// Single-layout repository (`layouts/<name>.json` + `mods/`).
+    Layout,
+    /// Single-mod repository (`mods/<name>/`).
+    Mod,
 }
 
 #[derive(Debug, Subcommand)]
