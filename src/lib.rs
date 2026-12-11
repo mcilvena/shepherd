@@ -1,5 +1,6 @@
 pub mod allowlist;
 pub mod audit;
+pub mod backup;
 pub mod cli;
 pub mod commands;
 pub mod config;
