@@ -1,7 +1,9 @@
 pub mod allowlist;
+pub mod audit;
 pub mod cli;
 pub mod commands;
 pub mod config;
+pub mod discovery;
 pub mod error;
 pub mod git;
 pub mod herdr;
