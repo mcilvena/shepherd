@@ -1,3 +1,4 @@
+pub mod allowlist;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -7,7 +8,7 @@ pub mod herdr;
 pub mod model;
 pub mod paths;
 
-use cli::{Cli, Commands, RepoCommand};
+use cli::{Cli, Commands};
 use error::{Result, ShepherdError};
 use paths::AppPaths;
 
@@ -22,15 +23,7 @@ pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Config { action } => commands::config::run(&paths, action, cli.json),
         Commands::Doctor => commands::doctor::run(&paths, cli.json),
-        Commands::Repo { action } => {
-            let command = match action {
-                RepoCommand::Add { .. } => "repo add",
-                RepoCommand::List => "repo list",
-                RepoCommand::Remove { .. } => "repo remove",
-                RepoCommand::Sync { .. } => "repo sync",
-            };
-            Err(ShepherdError::NotImplemented { command })
-        }
+        Commands::Repo { action } => commands::repo::run(&paths, action, cli.json),
         Commands::RepoInit {
             path,
             kind,
