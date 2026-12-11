@@ -8,6 +8,8 @@ pub mod remove;
 pub mod repo;
 pub mod repo_init;
 pub mod resolve;
+pub mod rollback;
 pub(crate) mod scratch;
 pub mod status;
+pub mod update;
 pub mod validate;

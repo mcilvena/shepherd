@@ -77,10 +77,28 @@ pub fn run(cli: Cli) -> Result<()> {
                 json_output: cli.json,
             },
         ),
-        Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
-        Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
-            command: "rollback",
-        }),
+        Commands::Update {
+            package,
+            all,
+            force,
+            dry_run,
+            skip_check,
+            yes,
+        } => commands::update::run(
+            &paths,
+            commands::update::UpdateOptions {
+                package: package.as_deref(),
+                all,
+                force,
+                dry_run,
+                skip_check,
+                yes,
+                json_output: cli.json,
+            },
+        ),
+        Commands::Rollback { package, dry_run } => {
+            commands::rollback::run(&paths, &package, dry_run, cli.json)
+        }
         Commands::Remove {
             package,
             force,
