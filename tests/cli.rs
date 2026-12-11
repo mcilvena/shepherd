@@ -89,7 +89,9 @@ fn unimplemented_subcommand_reports_clear_error() {
 
     cargo_bin_cmd!("shepherd")
         .args([
-            "status",
+            "export",
+            "foo",
+            "bar",
             "--herdr-home",
             herdr_home.path().to_str().expect("utf8 path"),
             "--config-dir",

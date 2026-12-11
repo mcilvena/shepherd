@@ -7,6 +7,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STAGING_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::Value;
 
@@ -441,6 +444,211 @@ pub fn commit_staged(staged: &StagedInstall, herdr_home: &Path) -> Result<Vec<Pa
 
     installed.sort();
     Ok(installed)
+}
+
+/// Commit staged files for an in-place package update into `herdr_home`.
+///
+/// Any path in `owned_rel_paths` may be overwritten atomically (via sibling temp file + rename),
+/// while any collision against an existing path NOT in `owned_rel_paths` fails with
+/// [`ShepherdError::Collision`] before mutating disk. Returns the sorted list of installed
+/// relative paths.
+pub fn commit_staged_update(
+    staged: &StagedInstall,
+    herdr_home: &Path,
+    owned_rel_paths: &BTreeSet<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    // 1. Validate all staged and owned relative paths before touching `herdr_home`.
+    if let Some(layout_rel) = &staged.layout_rel_path {
+        ensure_safe_rel_path(layout_rel, "staged layout")?;
+    }
+    for mod_rel in &staged.mod_rel_dirs {
+        ensure_safe_rel_path(mod_rel, "staged mod")?;
+    }
+    for rel_file in &staged.staged_files {
+        ensure_safe_rel_path(rel_file, "staged file")?;
+    }
+
+    let mut normalized_owned = BTreeSet::new();
+    for owned in owned_rel_paths {
+        ensure_safe_rel_path(owned, "owned file")?;
+        normalized_owned.insert(normalize_rel_path(owned));
+    }
+
+    // 2. Check for collisions against any existing path not owned by this package.
+    if let Some(layout_rel) = &staged.layout_rel_path {
+        let norm_layout = normalize_rel_path(layout_rel);
+        if fs::symlink_metadata(herdr_home.join(&norm_layout)).is_ok()
+            && !normalized_owned.contains(&norm_layout)
+        {
+            let name = norm_layout
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("layout")
+                .to_string();
+            return Err(ShepherdError::Collision {
+                kind: "layout".to_string(),
+                name,
+            });
+        }
+    }
+
+    for mod_rel in &staged.mod_rel_dirs {
+        let norm_mod = normalize_rel_path(mod_rel);
+        let is_owned_mod_dir = normalized_owned.iter().any(|p| p.starts_with(&norm_mod));
+        if fs::symlink_metadata(herdr_home.join(&norm_mod)).is_ok() && !is_owned_mod_dir {
+            let name = norm_mod
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("mod")
+                .to_string();
+            return Err(ShepherdError::Collision {
+                kind: "mod".to_string(),
+                name,
+            });
+        }
+    }
+
+    for rel_file in &staged.staged_files {
+        if let Some(file_name) = rel_file.file_name().and_then(|n| n.to_str())
+            && herdr::is_herdr_generated_file(file_name)
+        {
+            continue;
+        }
+        let norm_file = normalize_rel_path(rel_file);
+        let dst = herdr_home.join(&norm_file);
+
+        // Ensure ancestor directories are real directories (never symlinks or regular files).
+        if let Some(parent) = norm_file.parent() {
+            let mut cur = herdr_home.to_path_buf();
+            for comp in parent.components() {
+                if let Component::Normal(part) = comp {
+                    cur.push(part);
+                    if let Ok(meta) = fs::symlink_metadata(&cur)
+                        && (meta.file_type().is_symlink() || !meta.is_dir())
+                    {
+                        return Err(ShepherdError::ValidationFailed {
+                            target: norm_file.display().to_string(),
+                            details: format!(
+                                "ancestor path is not a real directory: {}",
+                                cur.display()
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Ok(meta) = fs::symlink_metadata(&dst) {
+            if !normalized_owned.contains(&norm_file) {
+                return Err(collision_for_rel_path(&norm_file));
+            }
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(ShepherdError::ValidationFailed {
+                    target: norm_file.display().to_string(),
+                    details: format!("owned target is not a regular file: {}", dst.display()),
+                });
+            }
+        }
+    }
+
+    // 3. Write staged files: atomically overwrite owned files, create_new for new files.
+    let mut created_files: Vec<PathBuf> = Vec::new();
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let mut installed: Vec<PathBuf> = Vec::new();
+
+    let copy_result: Result<()> = (|| {
+        for rel_file in &staged.staged_files {
+            if let Some(file_name) = rel_file.file_name().and_then(|n| n.to_str())
+                && herdr::is_herdr_generated_file(file_name)
+            {
+                continue;
+            }
+
+            let norm_file = normalize_rel_path(rel_file);
+            let src = staged.root().join(rel_file);
+            let dst = herdr_home.join(&norm_file);
+
+            if let Some(parent) = dst.parent() {
+                ensure_dir_tracked(herdr_home, parent, &mut created_dirs)?;
+            }
+
+            if normalized_owned.contains(&norm_file) && fs::symlink_metadata(&dst).is_ok() {
+                atomic_overwrite_file(&src, &dst)?;
+            } else {
+                let mut src_file = fs::File::open(&src)?;
+                let src_meta = src_file.metadata()?;
+
+                let mut dst_file = match OpenOptions::new().write(true).create_new(true).open(&dst)
+                {
+                    Ok(f) => f,
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                        return Err(collision_for_rel_path(&norm_file));
+                    }
+                    Err(err) => return Err(ShepherdError::Io(err)),
+                };
+                created_files.push(dst.clone());
+
+                io::copy(&mut src_file, &mut dst_file)?;
+                dst_file.sync_data()?;
+                drop(dst_file);
+
+                let _ = fs::set_permissions(&dst, src_meta.permissions());
+            }
+
+            installed.push(norm_file);
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = copy_result {
+        rollback_created(&created_files, &created_dirs);
+        return Err(err);
+    }
+
+    installed.sort();
+    Ok(installed)
+}
+
+fn normalize_rel_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        if let Component::Normal(part) = comp {
+            out.push(part);
+        }
+    }
+    out
+}
+
+fn atomic_overwrite_file(src: &Path, dst: &Path) -> Result<()> {
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("shepherd");
+    let seq = STAGING_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dst.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let res = (|| -> Result<()> {
+        let mut src_file = fs::File::open(src)?;
+        let src_meta = src_file.metadata()?;
+        let mut dst_file = fs::File::create(&tmp_path)?;
+        io::copy(&mut src_file, &mut dst_file)?;
+        dst_file.sync_data()?;
+        drop(dst_file);
+        let _ = fs::set_permissions(&tmp_path, src_meta.permissions());
+
+        #[cfg(windows)]
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+        }
+
+        fs::rename(&tmp_path, dst)?;
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
 }
 
 /// Activate an installed Herdr layout via `herdr-app do layout.switch --name <layout_name>`.
@@ -1120,5 +1328,118 @@ mod tests {
                 .join("herdr.d.ts")
                 .exists()
         );
+    }
+
+    #[test]
+    fn commit_staged_update_overwrites_owned_files_and_adds_new_files() {
+        let repo = TempDir::new().expect("repo");
+        let herdr_home = TempDir::new().expect("herdr");
+        fs::create_dir_all(herdr_home.path()).expect("mkdir herdr");
+
+        write_file(herdr_home.path(), "layouts/acme.json", "{\"v\":1}\n");
+        write_file(herdr_home.path(), "mods/acme/main.js", "v1\n");
+
+        write_file(repo.path(), "layouts/acme.json", "{\"v\":2}\n");
+        write_file(repo.path(), "mods/acme/main.js", "v2\n");
+        write_file(repo.path(), "mods/acme/helper.js", "new helper\n");
+
+        let pkg = sample_layout_pkg();
+        let staged = stage_package(repo.path(), &pkg, &RenamePlan::default(), &BTreeMap::new())
+            .expect("stage");
+
+        let owned: BTreeSet<PathBuf> = [
+            PathBuf::from("layouts/acme.json"),
+            PathBuf::from("mods/acme/main.js"),
+        ]
+        .into_iter()
+        .collect();
+
+        let installed =
+            commit_staged_update(&staged, herdr_home.path(), &owned).expect("commit update");
+        assert_eq!(
+            installed,
+            vec![
+                PathBuf::from("layouts/acme.json"),
+                PathBuf::from("mods/acme/helper.js"),
+                PathBuf::from("mods/acme/main.js"),
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("layouts/acme.json")).expect("read"),
+            "{\"v\":2}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("mods/acme/main.js")).expect("read"),
+            "v2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("mods/acme/helper.js")).expect("read"),
+            "new helper\n"
+        );
+    }
+
+    #[test]
+    fn commit_staged_update_rejects_unowned_collision_without_mutating_disk() {
+        let repo = TempDir::new().expect("repo");
+        let herdr_home = TempDir::new().expect("herdr");
+
+        write_file(herdr_home.path(), "layouts/acme.json", "{\"v\":1}\n");
+        write_file(herdr_home.path(), "mods/acme/main.js", "v1\n");
+        // Unowned mod introduced by v2 collides with an existing local mod
+        write_file(herdr_home.path(), "mods/extra/main.js", "local unmanaged\n");
+
+        write_file(repo.path(), "layouts/acme.json", "{\"v\":2}\n");
+        write_file(repo.path(), "mods/acme/main.js", "v2\n");
+        write_file(repo.path(), "mods/extra/main.js", "bundled v2\n");
+
+        let mut pkg = sample_layout_pkg();
+        pkg.mod_dirs.push(PathBuf::from("mods/extra"));
+
+        let staged = stage_package(repo.path(), &pkg, &RenamePlan::default(), &BTreeMap::new())
+            .expect("stage");
+
+        let owned: BTreeSet<PathBuf> = [
+            PathBuf::from("layouts/acme.json"),
+            PathBuf::from("mods/acme/main.js"),
+        ]
+        .into_iter()
+        .collect();
+
+        let err = commit_staged_update(&staged, herdr_home.path(), &owned)
+            .expect_err("must fail on unowned collision");
+        assert!(matches!(err, ShepherdError::Collision { .. }));
+
+        // Verify nothing on disk was mutated before the collision error.
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("layouts/acme.json")).expect("read"),
+            "{\"v\":1}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("mods/acme/main.js")).expect("read"),
+            "v1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(herdr_home.path().join("mods/extra/main.js")).expect("read"),
+            "local unmanaged\n"
+        );
+    }
+
+    #[test]
+    fn commit_staged_update_rejects_traversal_in_owned_paths() {
+        let repo = TempDir::new().expect("repo");
+        let herdr_home = TempDir::new().expect("herdr");
+        write_file(repo.path(), "mods/acme/main.js", "v2\n");
+
+        let mut pkg = sample_layout_pkg();
+        pkg.kind = PackageKind::Mod;
+        pkg.layout_file = None;
+
+        let staged = stage_package(repo.path(), &pkg, &RenamePlan::default(), &BTreeMap::new())
+            .expect("stage");
+
+        let owned: BTreeSet<PathBuf> = [PathBuf::from("../escape.txt")].into_iter().collect();
+        let err = commit_staged_update(&staged, herdr_home.path(), &owned)
+            .expect_err("must reject traversal");
+        assert!(matches!(err, ShepherdError::ValidationFailed { .. }));
     }
 }

@@ -319,6 +319,15 @@ impl GitClient {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
+    /// Return `true` if `commit_sha` resolves to an existing commit object in `repo_dir`.
+    pub fn commit_exists(repo_dir: &Path, commit_sha: &str) -> Result<bool> {
+        if validate_git_ref(commit_sha).is_err() {
+            return Ok(false);
+        }
+        let rev = format!("{commit_sha}^{{commit}}");
+        Self::ref_exists(repo_dir, &rev)
+    }
+
     /// Return the current local branch name, or `Ok(None)` if `HEAD` is detached.
     pub fn current_branch(repo_dir: &Path) -> Result<Option<String>> {
         let output = Self::run_raw(

@@ -1,9 +1,11 @@
 pub mod allowlist;
 pub mod audit;
+pub mod backup;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod discovery;
+pub mod drift;
 pub mod error;
 pub mod git;
 pub mod herdr;
@@ -75,13 +77,43 @@ pub fn run(cli: Cli) -> Result<()> {
                 json_output: cli.json,
             },
         ),
-        Commands::Update { .. } => Err(ShepherdError::NotImplemented { command: "update" }),
-        Commands::Rollback { .. } => Err(ShepherdError::NotImplemented {
-            command: "rollback",
-        }),
-        Commands::Remove { .. } => Err(ShepherdError::NotImplemented { command: "remove" }),
-        Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
-        Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
+        Commands::Update {
+            package,
+            all,
+            force,
+            dry_run,
+            skip_check,
+            yes,
+        } => commands::update::run(
+            &paths,
+            commands::update::UpdateOptions {
+                package: package.as_deref(),
+                all,
+                force,
+                dry_run,
+                skip_check,
+                yes,
+                json_output: cli.json,
+            },
+        ),
+        Commands::Rollback { package, dry_run } => {
+            commands::rollback::run(&paths, &package, dry_run, cli.json)
+        }
+        Commands::Remove {
+            package,
+            force,
+            dry_run,
+        } => commands::remove::run(
+            &paths,
+            &package,
+            commands::remove::RemoveOptions {
+                force,
+                dry_run,
+                json_output: cli.json,
+            },
+        ),
+        Commands::Status => commands::status::run(&paths, cli.json),
+        Commands::Diff { package } => commands::diff::run(&paths, &package, cli.json),
         Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
         Commands::Validate { path, skip_check } => {
             commands::validate::run(&path, skip_check, cli.json)

@@ -1,10 +1,15 @@
 pub mod config;
+pub mod diff;
 pub mod doctor;
 pub mod inspect;
 pub mod install;
 pub mod list;
+pub mod remove;
 pub mod repo;
 pub mod repo_init;
 pub mod resolve;
+pub mod rollback;
 pub(crate) mod scratch;
+pub mod status;
+pub mod update;
 pub mod validate;
