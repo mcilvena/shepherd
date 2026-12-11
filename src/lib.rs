@@ -94,8 +94,8 @@ pub fn run(cli: Cli) -> Result<()> {
                 json_output: cli.json,
             },
         ),
-        Commands::Status => Err(ShepherdError::NotImplemented { command: "status" }),
-        Commands::Diff { .. } => Err(ShepherdError::NotImplemented { command: "diff" }),
+        Commands::Status => commands::status::run(&paths, cli.json),
+        Commands::Diff { package } => commands::diff::run(&paths, &package, cli.json),
         Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
         Commands::Validate { path, skip_check } => {
             commands::validate::run(&path, skip_check, cli.json)
