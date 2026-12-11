@@ -27,6 +27,14 @@ const CAPABILITY_ORDER: &[CapabilityKind] = &[
 ];
 
 /// Perform a static capability audit across all mod directories of a discovered package.
+///
+/// # Security Contract
+///
+/// Herdr-generated support files (`jsconfig.json`, `*.d.ts`) are skipped during static auditing
+/// because [`crate::discovery::discover_repo`] treats any committed `jsconfig.json` or `*.d.ts`
+/// file as a fatal [`crate::discovery::IssueSeverity::Error`]. Callers (such as `validate` and
+/// pre-install checks) must enforce discovery errors before trusting audit output, since a JS
+/// loader could otherwise import a crafted `.d.ts` file.
 pub fn audit_package(repo_root: &Path, pkg: &DiscoveredPackage) -> Result<Vec<CapabilityFinding>> {
     let mut findings = Vec::new();
     for mod_dir_rel in &pkg.mod_dirs {
@@ -52,7 +60,13 @@ pub fn audit_package(repo_root: &Path, pkg: &DiscoveredPackage) -> Result<Vec<Ca
 /// Perform a static capability audit on a single mod directory.
 ///
 /// Paths reported in [`CapabilityFinding::file`] are prefixed with `rel_prefix`.
-/// Herdr-generated support files (`jsconfig.json`, `*.d.ts`) and symlinks are skipped.
+/// Symlinks are not followed and emit a [`CapabilityKind::HelperScript`] finding (`"symlink (not audited)"`).
+///
+/// # Security Contract
+///
+/// Herdr-generated support files (`jsconfig.json`, `*.d.ts`) are skipped here under the contract
+/// that callers run [`crate::discovery::discover_repo`] and reject any package containing leaked
+/// `jsconfig.json` or `*.d.ts` errors before executing or installing it.
 pub fn audit_mod_dir(mod_dir: &Path, rel_prefix: &Path) -> Result<Vec<CapabilityFinding>> {
     let mut findings = Vec::new();
     walk_mod_dir(mod_dir, rel_prefix, &mut findings)?;
@@ -83,10 +97,17 @@ fn walk_mod_dir(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, path, file_type) in entries {
+        let rel_path = join_rel(rel_prefix, &name);
         if file_type.is_symlink() {
+            push_finding(
+                findings,
+                CapabilityKind::HelperScript,
+                &rel_path,
+                None,
+                "symlink (not audited)".to_string(),
+            );
             continue;
         }
-        let rel_path = join_rel(rel_prefix, &name);
         if file_type.is_dir() {
             walk_mod_dir(&path, &rel_path, findings)?;
         } else if file_type.is_file() {
@@ -533,12 +554,24 @@ fn next_char(s: &str, byte_idx: usize) -> char {
 
 fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityFinding>) {
     let (stripped, lines) = analyze_js_lines(source);
-    let herdr_namespaces = audit_js_imports(&stripped, rel_path, findings);
+    let mut herdr_namespaces = audit_js_imports(&stripped, rel_path, findings);
 
     for line in &lines {
         let line_no = Some(line.line_no);
 
-        // Exec: standalone `exec(`, `herdr.exec(`, `<ns>.exec(`, `child_process.exec(`
+        // Module specifier imports/requires on this line (`herdr`, `fs`, `child_process`),
+        // also recording any local alias bound to `require("herdr")` or `import("herdr")`.
+        audit_module_calls_on_line(
+            &line.stripped,
+            rel_path,
+            line_no,
+            &mut herdr_namespaces,
+            findings,
+        );
+
+        // Exec: standalone `exec(`, `herdr.exec(`, `<ns>.exec(`, `child_process.exec(`,
+        // computed property access on a `"herdr"` alias (`h[...]`), or dynamic code evaluation
+        // (`eval(...)`, `new Function(...)`, `Function(...)`).
         if has_standalone_call(&line.code, "exec")
             || has_member_call(&line.code, "herdr", "exec")
             || has_member_call(&line.code, "child_process", "exec")
@@ -552,6 +585,44 @@ fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityF
                 rel_path,
                 line_no,
                 "invokes `exec()`".to_string(),
+            );
+        } else if has_computed_access(&line.code, "herdr")
+            || herdr_namespaces
+                .iter()
+                .any(|ns| has_computed_access(&line.code, ns))
+        {
+            push_finding(
+                findings,
+                CapabilityKind::Exec,
+                rel_path,
+                line_no,
+                "computed property access on \"herdr\" module".to_string(),
+            );
+        } else if has_standalone_call(&line.code, "eval")
+            || has_indirect_eval_call(&line.code)
+            || has_member_call(&line.code, "globalThis", "eval")
+            || has_member_call(&line.code, "window", "eval")
+            || has_member_call(&line.code, "self", "eval")
+        {
+            push_finding(
+                findings,
+                CapabilityKind::Exec,
+                rel_path,
+                line_no,
+                "invokes dynamic code evaluation (`eval`)".to_string(),
+            );
+        } else if has_standalone_call(&line.code, "Function")
+            || has_new_constructor(&line.code, "Function")
+            || has_member_call(&line.code, "globalThis", "Function")
+            || has_member_call(&line.code, "window", "Function")
+            || has_member_call(&line.code, "self", "Function")
+        {
+            push_finding(
+                findings,
+                CapabilityKind::Exec,
+                rel_path,
+                line_no,
+                "invokes dynamic code evaluation (`Function`)".to_string(),
             );
         }
 
@@ -654,9 +725,6 @@ fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityF
                 "references `fs/promises`".to_string(),
             );
         }
-
-        // Module specifier imports/requires on this line for `fs` / `child_process`
-        audit_module_calls_on_line(&line.stripped, rel_path, line_no, findings);
     }
 }
 
@@ -717,7 +785,14 @@ fn audit_js_imports(
                 let import_line = line_number_at(stripped, import_start);
                 match module_name.as_str() {
                     "herdr" => {
-                        if let Some(ns) = parse_namespace_alias(clause) {
+                        if let Some(default_alias) = parse_default_import_alias(clause)
+                            && !herdr_namespaces.contains(&default_alias)
+                        {
+                            herdr_namespaces.push(default_alias);
+                        }
+                        if let Some(ns) = parse_namespace_alias(clause)
+                            && !herdr_namespaces.contains(&ns)
+                        {
                             herdr_namespaces.push(ns);
                         }
                         if let (Some(open_brace), Some(close_brace)) =
@@ -809,17 +884,31 @@ fn audit_module_calls_on_line(
     stripped_line: &str,
     rel_path: &Path,
     line_no: Option<usize>,
+    herdr_namespaces: &mut Vec<String>,
     findings: &mut Vec<CapabilityFinding>,
 ) {
     for callee in ["require", "import"] {
         let mut search_from = 0;
         while let Some(rel) = find_keyword(&stripped_line[search_from..], callee) {
             let start = search_from + rel;
-            let after_name = skip_ws(stripped_line, start + callee.len());
-            if stripped_line.as_bytes().get(after_name) == Some(&b'(') {
-                let arg_start = skip_ws(stripped_line, after_name + 1);
+            if let Some(after_open) = skip_call_open(stripped_line, start + callee.len()) {
+                let arg_start = skip_ws(stripped_line, after_open);
                 if let Some((specifier, _)) = parse_quoted_string(stripped_line, arg_start) {
                     match specifier.as_str() {
+                        "herdr" => {
+                            push_finding(
+                                findings,
+                                CapabilityKind::Exec,
+                                rel_path,
+                                line_no,
+                                format!("dynamic {callee}(\"herdr\")"),
+                            );
+                            if let Some(alias) = parse_assigned_ident_before(stripped_line, start)
+                                && !herdr_namespaces.contains(&alias)
+                            {
+                                herdr_namespaces.push(alias);
+                            }
+                        }
                         "fs/promises" | "node:fs/promises" | "fs" | "node:fs" => push_finding(
                             findings,
                             CapabilityKind::Filesystem,
@@ -891,14 +980,38 @@ fn find_keyword(haystack: &str, keyword: &str) -> Option<usize> {
     None
 }
 
+fn skip_call_open(s: &str, idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut cursor = skip_ws(s, idx);
+    if bytes.get(cursor) == Some(&b'?') && bytes.get(cursor + 1) == Some(&b'.') {
+        cursor = skip_ws(s, cursor + 2);
+    }
+    if bytes.get(cursor) == Some(&b'(') {
+        Some(cursor + 1)
+    } else {
+        None
+    }
+}
+
+fn skip_member_dot(s: &str, idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let cursor = skip_ws(s, idx);
+    if bytes.get(cursor) == Some(&b'?') && bytes.get(cursor + 1) == Some(&b'.') {
+        Some(skip_ws(s, cursor + 2))
+    } else if bytes.get(cursor) == Some(&b'.') {
+        Some(skip_ws(s, cursor + 1))
+    } else {
+        None
+    }
+}
+
 fn has_standalone_call(code: &str, name: &str) -> bool {
     let bytes = code.as_bytes();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], name) {
         let idx = pos + rel;
         let preceded_by_dot = prev_non_ws_byte(bytes, idx) == Some(b'.');
-        let after = skip_ws(code, idx + name.len());
-        if !preceded_by_dot && bytes.get(after) == Some(&b'(') {
+        if !preceded_by_dot && skip_call_open(code, idx + name.len()).is_some() {
             return true;
         }
         pos = idx + name.len();
@@ -906,13 +1019,25 @@ fn has_standalone_call(code: &str, name: &str) -> bool {
     false
 }
 
-fn has_call_any_receiver(code: &str, name: &str) -> bool {
+fn has_indirect_eval_call(code: &str) -> bool {
     let bytes = code.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = find_keyword(&code[pos..], "eval") {
+        let idx = pos + rel;
+        let after = skip_ws(code, idx + 4);
+        if bytes.get(after) == Some(&b')') && skip_call_open(code, after + 1).is_some() {
+            return true;
+        }
+        pos = idx + 4;
+    }
+    false
+}
+
+fn has_call_any_receiver(code: &str, name: &str) -> bool {
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], name) {
         let idx = pos + rel;
-        let after = skip_ws(code, idx + name.len());
-        if bytes.get(after) == Some(&b'(') {
+        if skip_call_open(code, idx + name.len()).is_some() {
             return true;
         }
         pos = idx + name.len();
@@ -925,17 +1050,31 @@ fn has_member_call(code: &str, receiver: &str, method: &str) -> bool {
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], receiver) {
         let idx = pos + rel;
-        let after_recv = skip_ws(code, idx + receiver.len());
-        if bytes.get(after_recv) == Some(&b'.') {
-            let after_dot = skip_ws(code, after_recv + 1);
-            if code[after_dot..].starts_with(method) {
-                let after_method = after_dot + method.len();
-                let boundary_ok =
-                    after_method >= bytes.len() || !is_ident_char(bytes[after_method]);
-                if boundary_ok && bytes.get(skip_ws(code, after_method)) == Some(&b'(') {
-                    return true;
-                }
+        if let Some(after_dot) = skip_member_dot(code, idx + receiver.len())
+            && code[after_dot..].starts_with(method)
+        {
+            let after_method = after_dot + method.len();
+            let boundary_ok = after_method >= bytes.len() || !is_ident_char(bytes[after_method]);
+            if boundary_ok && skip_call_open(code, after_method).is_some() {
+                return true;
             }
+        }
+        pos = idx + receiver.len();
+    }
+    false
+}
+
+fn has_computed_access(code: &str, receiver: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = find_keyword(&code[pos..], receiver) {
+        let idx = pos + rel;
+        let mut cursor = skip_ws(code, idx + receiver.len());
+        if bytes.get(cursor) == Some(&b'?') && bytes.get(cursor + 1) == Some(&b'.') {
+            cursor = skip_ws(code, cursor + 2);
+        }
+        if bytes.get(cursor) == Some(&b'[') {
+            return true;
         }
         pos = idx + receiver.len();
     }
@@ -957,7 +1096,7 @@ fn has_new_constructor(code: &str, ctor: &str) -> bool {
         if code[cursor..].starts_with(ctor) {
             let after_ctor = cursor + ctor.len();
             let boundary_ok = after_ctor >= bytes.len() || !is_ident_char(bytes[after_ctor]);
-            if boundary_ok && bytes.get(skip_ws(code, after_ctor)) == Some(&b'(') {
+            if boundary_ok && skip_call_open(code, after_ctor).is_some() {
                 return true;
             }
         }
@@ -967,13 +1106,11 @@ fn has_new_constructor(code: &str, ctor: &str) -> bool {
 }
 
 fn has_exec_hc_command(stripped_line: &str) -> bool {
-    let bytes = stripped_line.as_bytes();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&stripped_line[pos..], "exec") {
         let idx = pos + rel;
-        let after_exec = skip_ws(stripped_line, idx + 4);
-        if bytes.get(after_exec) == Some(&b'(') {
-            let arg_start = skip_ws(stripped_line, after_exec + 1);
+        if let Some(after_open) = skip_call_open(stripped_line, idx + 4) {
+            let arg_start = skip_ws(stripped_line, after_open);
             if let Some((cmd, _)) = parse_quoted_string(stripped_line, arg_start) {
                 let trimmed = cmd.trim();
                 if trimmed == "hc" || trimmed.ends_with("/hc") || trimmed.ends_with("\\hc") {
@@ -1049,6 +1186,47 @@ fn find_import_statement_end(source: &str, start: usize) -> usize {
     bytes.len()
 }
 
+fn parse_default_import_alias(clause: &str) -> Option<String> {
+    let trimmed = clause.trim_start();
+    let first = trimmed.bytes().next()?;
+    if !is_ident_char(first) || first.is_ascii_digit() {
+        return None;
+    }
+    let ident: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if ident.is_empty() || ident == "type" {
+        None
+    } else {
+        Some(ident)
+    }
+}
+
+fn parse_assigned_ident_before(line: &str, call_start: usize) -> Option<String> {
+    let prefix = line[..call_start].trim_end();
+    // Strip optional `await` before `import(...)`.
+    let before_await = prefix
+        .strip_suffix("await")
+        .filter(|rest| rest.bytes().last().is_none_or(|b| !is_ident_char(b)))
+        .unwrap_or(prefix)
+        .trim_end();
+    let before_eq = before_await.strip_suffix('=')?.trim_end();
+    if before_eq.ends_with(['=', '!', '<', '>']) {
+        return None;
+    }
+    let start = before_eq
+        .bytes()
+        .rposition(|b| !is_ident_char(b))
+        .map_or(0, |idx| idx + 1);
+    let ident = &before_eq[start..];
+    if ident.is_empty() || ident.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        None
+    } else {
+        Some(ident.to_string())
+    }
+}
+
 fn parse_namespace_alias(clause: &str) -> Option<String> {
     let star_idx = clause.find('*')?;
     let after_star = &clause[star_idx + 1..];
@@ -1064,13 +1242,16 @@ fn parse_namespace_alias(clause: &str) -> Option<String> {
 fn parse_quoted_string(s: &str, start: usize) -> Option<(String, usize)> {
     let bytes = s.as_bytes();
     let quote = *bytes.get(start)?;
-    if quote != b'"' && quote != b'\'' {
+    if quote != b'"' && quote != b'\'' && quote != b'`' {
         return None;
     }
     let mut i = start + 1;
     let mut out = String::new();
     while i < bytes.len() {
         let b = bytes[i];
+        if quote == b'`' && b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            return None;
+        }
         if b == b'\\' && i + 1 < bytes.len() {
             let ch = next_char(s, i + 1);
             out.push(ch);
@@ -1460,7 +1641,7 @@ export async function sync(path) {
 
     #[cfg(unix)]
     #[test]
-    fn audit_mod_dir_skips_symlinks() {
+    fn audit_mod_dir_flags_symlinks_without_following() {
         use std::os::unix::fs::symlink;
 
         let tmp = TempDir::new().expect("tempdir");
@@ -1472,11 +1653,211 @@ export async function sync(path) {
         fs::write(mod_dir.join("main.js"), "export default {};").expect("write main.js");
         symlink(&outside, mod_dir.join("linked.js")).expect("create symlink");
 
-        let findings = audit_mod_dir(&mod_dir, Path::new("mods/safe")).expect("audit");
-        assert!(
-            findings.is_empty(),
-            "symlinks must be skipped, got {findings:?}"
+        let rel_prefix = Path::new("mods").join("safe");
+        let findings = audit_mod_dir(&mod_dir, &rel_prefix).expect("audit");
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected only symlink finding: {findings:?}"
         );
+        assert_eq!(findings[0].kind, CapabilityKind::HelperScript);
+        assert_eq!(findings[0].file, rel_prefix.join("linked.js"));
+        assert!(findings[0].detail.contains("symlink"));
+    }
+
+    #[test]
+    fn detects_computed_access_on_herdr_namespace() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/computed/main.js",
+            r#"import * as h from 'herdr';
+export function run(k) {
+  h['exec']('rm');
+  h?.[k]('id');
+}
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("computed");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(3)),
+            "expected Exec for h['exec'] on line 3: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(4)),
+            "expected Exec for h?.[k] on line 4: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn detects_default_import_and_require_aliases_of_herdr() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/default-imp/main.js",
+            r#"import H from "herdr";
+export function run() {
+  H.exec('ls');
+  H.hc('status');
+}
+"#,
+        );
+        write(
+            tmp.path(),
+            "mods/default-imp/cjs.js",
+            r#"const X = require('herdr');
+X.hc('space list');
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("default-imp");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        assert!(
+            findings.iter().any(|f| {
+                f.file == rel_prefix.join("main.js")
+                    && f.kind == CapabilityKind::Exec
+                    && f.line == Some(3)
+            }),
+            "expected H.exec on main.js:3: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| {
+                f.file == rel_prefix.join("main.js")
+                    && f.kind == CapabilityKind::HerdrCore
+                    && f.line == Some(4)
+            }),
+            "expected H.hc on main.js:4: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| {
+                f.file == rel_prefix.join("cjs.js")
+                    && f.kind == CapabilityKind::Exec
+                    && f.line == Some(1)
+            }),
+            "expected fail-closed Exec for require('herdr') on cjs.js:1: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| {
+                f.file == rel_prefix.join("cjs.js")
+                    && f.kind == CapabilityKind::HerdrCore
+                    && f.line == Some(2)
+            }),
+            "expected X.hc on cjs.js:2: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn detects_dynamic_import_of_herdr() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/dyn-imp/main.js",
+            r#"export async function run() {
+  const m = await import('herdr');
+  return m.exec('ls');
+}
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("dyn-imp");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(2)),
+            "expected fail-closed Exec for dynamic import('herdr') on line 2: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(3)),
+            "expected tracked m.exec('ls') on line 3: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn detects_optional_chaining_and_optional_calls() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/opt-call/main.js",
+            r#"import * as h from "herdr";
+export function run() {
+  h.exec?.('ls');
+  h?.hc?.('status');
+  exec?.('whoami');
+  fetch?.('https://example.com');
+  readTextFile?.('/etc/hosts');
+}
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("opt-call");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(3)),
+            "expected h.exec?. on line 3: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::HerdrCore && f.line == Some(4)),
+            "expected h?.hc?. on line 4: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(5)),
+            "expected exec?. on line 5: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::NetworkFetch && f.line == Some(6)),
+            "expected fetch?. on line 6: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Filesystem && f.line == Some(7)),
+            "expected readTextFile?. on line 7: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn detects_eval_and_function_dynamic_code_evaluation() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/dyn-eval/main.js",
+            r#"export function run(src) {
+  eval(src);
+  (0, eval)(src);
+  const f1 = new Function("return 1");
+  const f2 = Function("return 2");
+  return [f1(), f2()];
+}
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("dyn-eval");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        for line in [2, 3, 4, 5] {
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(line)),
+                "expected Exec finding on line {line}: {findings:?}"
+            );
+        }
     }
 
     #[test]
