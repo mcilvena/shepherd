@@ -67,7 +67,7 @@ shepherd export <name> <dest>    Export a local Herdr layout/mod into a shareabl
 shepherd validate [path]         Validate a layout/mod repo (for local & PR CI checks)
 ```
 
-> **Note:** Currently `shepherd doctor`, `shepherd config`, and `shepherd repo-init` are functional; the remaining subcommands are wired in the CLI skeleton according to the phased roadmap in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Note:** Currently `shepherd doctor`, `shepherd config`, `shepherd repo-init`, `shepherd repo` (`add`/`list`/`remove`/`sync`), `shepherd list`, `shepherd inspect`, and `shepherd validate` are functional; the remaining subcommands (`install`, `update`, `rollback`, `remove`, `status`, `diff`, `export`) are wired in the CLI skeleton according to the phased roadmap in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 

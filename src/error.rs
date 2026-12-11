@@ -60,6 +60,53 @@ pub enum ShepherdError {
     #[error("invalid package name '{name}': {reason}")]
     InvalidPackageName { name: String, reason: String },
 
+    /// Repository remote is disallowed by configured `allowed_orgs` / `allowed_repos` policy.
+    #[error("repository '{remote}' is not allowed: {reason}")]
+    NotAllowed { remote: String, reason: String },
+
+    /// Invalid repository alias.
+    #[error("invalid repository alias '{alias}': {reason}")]
+    InvalidRepoAlias { alias: String, reason: String },
+
+    /// Invalid Git reference name (branch, tag, or commit SHA).
+    #[error("invalid git ref '{git_ref}': {reason}")]
+    InvalidGitRef { git_ref: String, reason: String },
+
+    /// Invalid or empty repository remote specification.
+    #[error("invalid repository remote '{remote}': {reason}")]
+    InvalidRemote { remote: String, reason: String },
+
+    /// Repository alias is already configured.
+    #[error("repository alias '{alias}' already exists")]
+    RepoAlreadyExists { alias: String },
+
+    /// Repository alias was not found in configuration.
+    #[error("repository alias '{alias}' not found")]
+    RepoNotFound { alias: String },
+
+    /// Configured repository has not been cloned into the local cache yet.
+    #[error("repository '{alias}' is not synced locally (run `shepherd repo sync {alias}` first)")]
+    RepoNotCached { alias: String },
+
+    /// Requested package does not exist in the resolved repository (or repositories).
+    #[error("package '{package}' not found in {repo}{available}")]
+    PackageNotFound {
+        package: String,
+        repo: String,
+        /// Pre-formatted suffix listing available packages (may be empty).
+        available: String,
+    },
+
+    /// A bare package name matched packages in more than one configured repository.
+    #[error("package '{package}' is ambiguous; specify one of: {candidates}")]
+    AmbiguousPackage { package: String, candidates: String },
+
+    /// A multi-package repository was referenced without selecting a package.
+    #[error(
+        "repository '{repo}' contains multiple packages; select one with '{repo}:<pkg>' (available: {available})"
+    )]
+    PackageRequired { repo: String, available: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
