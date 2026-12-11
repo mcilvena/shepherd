@@ -219,8 +219,6 @@ fn push_finding(
 #[derive(Debug, Default)]
 struct AnalyzedLine {
     line_no: usize,
-    code: String,
-    stripped: String,
     strings: Vec<String>,
 }
 
@@ -236,13 +234,14 @@ enum LexState {
     BlockComment,
 }
 
-fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
+fn analyze_js_lines(source: &str) -> (String, String, Vec<AnalyzedLine>) {
     let mut lines: Vec<AnalyzedLine> = Vec::new();
     let mut current = AnalyzedLine {
         line_no: 1,
         ..AnalyzedLine::default()
     };
     let mut full_stripped = String::with_capacity(source.len());
+    let mut full_code = String::with_capacity(source.len());
     let mut current_string = String::new();
     let mut stack: Vec<LexState> = vec![LexState::Code];
 
@@ -265,6 +264,7 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                 stack.pop();
             }
             full_stripped.push('\n');
+            full_code.push('\n');
             let next_line = current.line_no + 1;
             lines.push(current);
             current = AnalyzedLine {
@@ -283,21 +283,18 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
         match state {
             LexState::LineComment => {
                 full_stripped.push(' ');
-                current.code.push(' ');
-                current.stripped.push(' ');
+                full_code.push(' ');
                 i += 1;
             }
             LexState::BlockComment => {
                 if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
                     full_stripped.push_str("  ");
-                    current.code.push_str("  ");
-                    current.stripped.push_str("  ");
+                    full_code.push_str("  ");
                     stack.pop();
                     i += 2;
                 } else {
                     full_stripped.push(' ');
-                    current.code.push(' ');
-                    current.stripped.push(' ');
+                    full_code.push(' ');
                     i += 1;
                 }
             }
@@ -311,25 +308,21 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                     let next_ch = next_char(source, i + 1);
                     full_stripped.push('\\');
                     full_stripped.push(next_ch);
-                    current.stripped.push('\\');
-                    current.stripped.push(next_ch);
-                    current.code.push_str("  ");
+                    full_code.push_str("  ");
                     current_string.push('\\');
                     current_string.push(next_ch);
                     i += 1 + next_ch.len_utf8();
                 } else if b == quote {
                     let qch = quote as char;
                     full_stripped.push(qch);
-                    current.stripped.push(qch);
-                    current.code.push(qch);
+                    full_code.push(qch);
                     current.strings.push(std::mem::take(&mut current_string));
                     stack.pop();
                     i += 1;
                 } else {
                     let ch = next_char(source, i);
                     full_stripped.push(ch);
-                    current.stripped.push(ch);
-                    current.code.push(' ');
+                    full_code.push(' ');
                     current_string.push(ch);
                     i += ch.len_utf8();
                 }
@@ -339,23 +332,19 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                     let next_ch = next_char(source, i + 1);
                     full_stripped.push('\\');
                     full_stripped.push(next_ch);
-                    current.stripped.push('\\');
-                    current.stripped.push(next_ch);
-                    current.code.push_str("  ");
+                    full_code.push_str("  ");
                     current_string.push('\\');
                     current_string.push(next_ch);
                     i += 1 + next_ch.len_utf8();
                 } else if b == b'`' {
                     full_stripped.push('`');
-                    current.stripped.push('`');
-                    current.code.push('`');
+                    full_code.push('`');
                     current.strings.push(std::mem::take(&mut current_string));
                     stack.pop();
                     i += 1;
                 } else if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
                     full_stripped.push_str("${");
-                    current.stripped.push_str("${");
-                    current.code.push_str("  ");
+                    full_code.push_str("  ");
                     if !current_string.is_empty() {
                         current.strings.push(std::mem::take(&mut current_string));
                     }
@@ -364,8 +353,7 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                 } else {
                     let ch = next_char(source, i);
                     full_stripped.push(ch);
-                    current.stripped.push(ch);
-                    current.code.push(' ');
+                    full_code.push(' ');
                     current_string.push(ch);
                     i += ch.len_utf8();
                 }
@@ -375,77 +363,65 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                     let next_ch = next_char(source, i + 1);
                     full_stripped.push('\\');
                     full_stripped.push(next_ch);
-                    current.stripped.push('\\');
-                    current.stripped.push(next_ch);
-                    current.code.push_str("  ");
+                    full_code.push_str("  ");
                     i += 1 + next_ch.len_utf8();
                 } else if b == b'[' && !in_class {
                     if let Some(LexState::Regex { in_class }) = stack.last_mut() {
                         *in_class = true;
                     }
                     full_stripped.push('[');
-                    current.stripped.push('[');
-                    current.code.push(' ');
+                    full_code.push(' ');
                     i += 1;
                 } else if b == b']' && in_class {
                     if let Some(LexState::Regex { in_class }) = stack.last_mut() {
                         *in_class = false;
                     }
                     full_stripped.push(']');
-                    current.stripped.push(']');
-                    current.code.push(' ');
+                    full_code.push(' ');
                     i += 1;
                 } else if b == b'/' && !in_class {
                     full_stripped.push('/');
-                    current.stripped.push('/');
-                    current.code.push('/');
+                    full_code.push('/');
                     stack.pop();
                     i += 1;
                 } else {
                     let ch = next_char(source, i);
                     full_stripped.push(ch);
-                    current.stripped.push(ch);
-                    current.code.push(' ');
+                    full_code.push(' ');
                     i += ch.len_utf8();
                 }
             }
             LexState::Code | LexState::TemplateExpr(_) => {
                 if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
                     full_stripped.push_str("  ");
-                    current.code.push_str("  ");
-                    current.stripped.push_str("  ");
+                    full_code.push_str("  ");
                     stack.push(LexState::LineComment);
                     i += 2;
                 } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
                     full_stripped.push_str("  ");
-                    current.code.push_str("  ");
-                    current.stripped.push_str("  ");
+                    full_code.push_str("  ");
                     stack.push(LexState::BlockComment);
                     i += 2;
                 } else if b == b'/' && can_start_regex_literal(&full_stripped) {
                     full_stripped.push('/');
-                    current.stripped.push('/');
-                    current.code.push('/');
+                    full_code.push('/');
                     stack.push(LexState::Regex { in_class: false });
                     i += 1;
                 } else if b == b'\'' {
                     full_stripped.push('\'');
-                    current.stripped.push('\'');
-                    current.code.push('\'');
+                    full_code.push('\'');
                     current_string.clear();
                     stack.push(LexState::SingleQuote);
                     i += 1;
                 } else if b == b'"' {
                     full_stripped.push('"');
-                    current.stripped.push('"');
-                    current.code.push('"');
+                    full_code.push('"');
                     current_string.clear();
                     stack.push(LexState::DoubleQuote);
                     i += 1;
                 } else if b == b'`' {
                     full_stripped.push('`');
-                    current.stripped.push('`');
-                    current.code.push('`');
+                    full_code.push('`');
                     current_string.clear();
                     stack.push(LexState::Template);
                     i += 1;
@@ -454,8 +430,7 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                         *depth += 1;
                     }
                     full_stripped.push('{');
-                    current.stripped.push('{');
-                    current.code.push('{');
+                    full_code.push('{');
                     i += 1;
                 } else if b == b'}' {
                     if let Some(LexState::TemplateExpr(depth)) = stack.last_mut() {
@@ -463,22 +438,19 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
                             stack.pop();
                             current_string.clear();
                             full_stripped.push('}');
-                            current.stripped.push('}');
-                            current.code.push(' ');
+                            full_code.push(' ');
                             i += 1;
                             continue;
                         }
                         *depth -= 1;
                     }
                     full_stripped.push('}');
-                    current.stripped.push('}');
-                    current.code.push('}');
+                    full_code.push('}');
                     i += 1;
                 } else {
                     let ch = next_char(source, i);
                     full_stripped.push(ch);
-                    current.stripped.push(ch);
-                    current.code.push(ch);
+                    full_code.push(ch);
                     i += ch.len_utf8();
                 }
             }
@@ -488,11 +460,11 @@ fn analyze_js_lines(source: &str) -> (String, Vec<AnalyzedLine>) {
     if !current_string.is_empty() {
         current.strings.push(current_string);
     }
-    if !current.code.is_empty() || !current.strings.is_empty() || !current.stripped.is_empty() {
+    if !current.strings.is_empty() {
         lines.push(current);
     }
 
-    (full_stripped, lines)
+    (full_stripped, full_code, lines)
 }
 
 fn can_start_regex_literal(preceding: &str) -> bool {
@@ -553,178 +525,256 @@ fn next_char(s: &str, byte_idx: usize) -> char {
 }
 
 fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityFinding>) {
-    let (stripped, lines) = analyze_js_lines(source);
-    let mut herdr_namespaces = audit_js_imports(&stripped, rel_path, findings);
+    let (stripped, full_code, lines) = analyze_js_lines(source);
+    let mut file_findings = Vec::new();
+    let mut herdr_namespaces = audit_js_imports(&stripped, rel_path, &mut file_findings);
 
+    // Dynamic `require(...)` and `import(...)` across single or multiple lines,
+    // also recording any local alias bound to `require("herdr")` or `import("herdr")`.
+    audit_module_calls(
+        &stripped,
+        rel_path,
+        &mut herdr_namespaces,
+        &mut file_findings,
+    );
+
+    let push_at = |out: &mut Vec<CapabilityFinding>,
+                   kind: CapabilityKind,
+                   src: &str,
+                   offsets: Vec<usize>,
+                   detail: &str| {
+        for offset in offsets {
+            let line_no = Some(line_number_at(src, offset));
+            push_finding(out, kind, rel_path, line_no, detail.to_string());
+        }
+    };
+
+    // Exec: standalone `exec(`, `herdr.exec(`, `<ns>.exec(`, `child_process.exec(`,
+    // computed property access on a `"herdr"` alias (`h[...]`), or dynamic code evaluation
+    // (`eval(...)`, `new Function(...)`, `Function(...)`) — including across line breaks.
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_standalone_calls(&full_code, "exec"),
+        "invokes `exec()`",
+    );
+    for receiver in ["herdr", "child_process"] {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::Exec,
+            &full_code,
+            find_member_calls(&full_code, receiver, "exec"),
+            "invokes `exec()`",
+        );
+    }
+    for ns in &herdr_namespaces {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::Exec,
+            &full_code,
+            find_member_calls(&full_code, ns, "exec"),
+            "invokes `exec()`",
+        );
+    }
+
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_computed_accesses(&full_code, "herdr"),
+        "computed property access on \"herdr\" module",
+    );
+    for ns in &herdr_namespaces {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::Exec,
+            &full_code,
+            find_computed_accesses(&full_code, ns),
+            "computed property access on \"herdr\" module",
+        );
+    }
+
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_standalone_calls(&full_code, "eval"),
+        "invokes dynamic code evaluation (`eval`)",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_indirect_eval_calls(&full_code),
+        "invokes dynamic code evaluation (`eval`)",
+    );
+    for receiver in ["globalThis", "window", "self"] {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::Exec,
+            &full_code,
+            find_member_calls(&full_code, receiver, "eval"),
+            "invokes dynamic code evaluation (`eval`)",
+        );
+    }
+
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_standalone_calls(&full_code, "Function"),
+        "invokes dynamic code evaluation (`Function`)",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Exec,
+        &full_code,
+        find_new_constructors(&full_code, "Function"),
+        "invokes dynamic code evaluation (`Function`)",
+    );
+    for receiver in ["globalThis", "window", "self"] {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::Exec,
+            &full_code,
+            find_member_calls(&full_code, receiver, "Function"),
+            "invokes dynamic code evaluation (`Function`)",
+        );
+    }
+
+    // HerdrCore: standalone `hc(`, `herdr.hc(`, `<ns>.hc(`, or `hc ` / `exec("hc", ...)` in strings
+    push_at(
+        &mut file_findings,
+        CapabilityKind::HerdrCore,
+        &full_code,
+        find_standalone_calls(&full_code, "hc"),
+        "invokes `hc()`",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::HerdrCore,
+        &full_code,
+        find_member_calls(&full_code, "herdr", "hc"),
+        "invokes `hc()`",
+    );
+    for ns in &herdr_namespaces {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::HerdrCore,
+            &full_code,
+            find_member_calls(&full_code, ns, "hc"),
+            "invokes `hc()`",
+        );
+    }
+    push_at(
+        &mut file_findings,
+        CapabilityKind::HerdrCore,
+        &stripped,
+        find_exec_hc_commands(&stripped),
+        "invokes `hc` CLI command",
+    );
+
+    // NetworkFetch: `fetch(`, `globalThis.fetch(`, `new WebSocket(`, `new XMLHttpRequest(`
+    push_at(
+        &mut file_findings,
+        CapabilityKind::NetworkFetch,
+        &full_code,
+        find_standalone_calls(&full_code, "fetch"),
+        "invokes `fetch()`",
+    );
+    for receiver in ["globalThis", "window", "self", "herdr"] {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::NetworkFetch,
+            &full_code,
+            find_member_calls(&full_code, receiver, "fetch"),
+            "invokes `fetch()`",
+        );
+    }
+    for ns in &herdr_namespaces {
+        push_at(
+            &mut file_findings,
+            CapabilityKind::NetworkFetch,
+            &full_code,
+            find_member_calls(&full_code, ns, "fetch"),
+            "invokes `fetch()`",
+        );
+    }
+    push_at(
+        &mut file_findings,
+        CapabilityKind::NetworkFetch,
+        &full_code,
+        find_new_constructors(&full_code, "WebSocket"),
+        "constructs `new WebSocket()`",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::NetworkFetch,
+        &full_code,
+        find_new_constructors(&full_code, "XMLHttpRequest"),
+        "constructs `new XMLHttpRequest()`",
+    );
+
+    // Filesystem: `readTextFile(`, `writeTextFile(`, `watchFolder(`, or `fs/promises` string
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Filesystem,
+        &full_code,
+        find_calls_any_receiver(&full_code, "readTextFile"),
+        "invokes `readTextFile()`",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Filesystem,
+        &full_code,
+        find_calls_any_receiver(&full_code, "writeTextFile"),
+        "invokes `writeTextFile()`",
+    );
+    push_at(
+        &mut file_findings,
+        CapabilityKind::Filesystem,
+        &full_code,
+        find_calls_any_receiver(&full_code, "watchFolder"),
+        "invokes `watchFolder()`",
+    );
+
+    // String-literal checks (`hc ` CLI commands and `fs/promises` references)
     for line in &lines {
         let line_no = Some(line.line_no);
-
-        // Module specifier imports/requires on this line (`herdr`, `fs`, `child_process`),
-        // also recording any local alias bound to `require("herdr")` or `import("herdr")`.
-        audit_module_calls_on_line(
-            &line.stripped,
-            rel_path,
-            line_no,
-            &mut herdr_namespaces,
-            findings,
-        );
-
-        // Exec: standalone `exec(`, `herdr.exec(`, `<ns>.exec(`, `child_process.exec(`,
-        // computed property access on a `"herdr"` alias (`h[...]`), or dynamic code evaluation
-        // (`eval(...)`, `new Function(...)`, `Function(...)`).
-        if has_standalone_call(&line.code, "exec")
-            || has_member_call(&line.code, "herdr", "exec")
-            || has_member_call(&line.code, "child_process", "exec")
-            || herdr_namespaces
-                .iter()
-                .any(|ns| has_member_call(&line.code, ns, "exec"))
-        {
+        if line.strings.iter().any(|s| contains_hc_cli_invocation(s)) {
             push_finding(
-                findings,
-                CapabilityKind::Exec,
-                rel_path,
-                line_no,
-                "invokes `exec()`".to_string(),
-            );
-        } else if has_computed_access(&line.code, "herdr")
-            || herdr_namespaces
-                .iter()
-                .any(|ns| has_computed_access(&line.code, ns))
-        {
-            push_finding(
-                findings,
-                CapabilityKind::Exec,
-                rel_path,
-                line_no,
-                "computed property access on \"herdr\" module".to_string(),
-            );
-        } else if has_standalone_call(&line.code, "eval")
-            || has_indirect_eval_call(&line.code)
-            || has_member_call(&line.code, "globalThis", "eval")
-            || has_member_call(&line.code, "window", "eval")
-            || has_member_call(&line.code, "self", "eval")
-        {
-            push_finding(
-                findings,
-                CapabilityKind::Exec,
-                rel_path,
-                line_no,
-                "invokes dynamic code evaluation (`eval`)".to_string(),
-            );
-        } else if has_standalone_call(&line.code, "Function")
-            || has_new_constructor(&line.code, "Function")
-            || has_member_call(&line.code, "globalThis", "Function")
-            || has_member_call(&line.code, "window", "Function")
-            || has_member_call(&line.code, "self", "Function")
-        {
-            push_finding(
-                findings,
-                CapabilityKind::Exec,
-                rel_path,
-                line_no,
-                "invokes dynamic code evaluation (`Function`)".to_string(),
-            );
-        }
-
-        // HerdrCore: standalone `hc(`, `herdr.hc(`, `<ns>.hc(`, or `hc ` / `exec("hc", ...)` in strings
-        if has_standalone_call(&line.code, "hc")
-            || has_member_call(&line.code, "herdr", "hc")
-            || herdr_namespaces
-                .iter()
-                .any(|ns| has_member_call(&line.code, ns, "hc"))
-        {
-            push_finding(
-                findings,
-                CapabilityKind::HerdrCore,
-                rel_path,
-                line_no,
-                "invokes `hc()`".to_string(),
-            );
-        } else if line.strings.iter().any(|s| contains_hc_cli_invocation(s))
-            || has_exec_hc_command(&line.stripped)
-        {
-            push_finding(
-                findings,
+                &mut file_findings,
                 CapabilityKind::HerdrCore,
                 rel_path,
                 line_no,
                 "invokes `hc` CLI command".to_string(),
             );
         }
-
-        // NetworkFetch: `fetch(`, `globalThis.fetch(`, `new WebSocket(`, `new XMLHttpRequest(`
-        if has_standalone_call(&line.code, "fetch")
-            || has_member_call(&line.code, "globalThis", "fetch")
-            || has_member_call(&line.code, "window", "fetch")
-            || has_member_call(&line.code, "self", "fetch")
-            || has_member_call(&line.code, "herdr", "fetch")
-            || herdr_namespaces
-                .iter()
-                .any(|ns| has_member_call(&line.code, ns, "fetch"))
-        {
-            push_finding(
-                findings,
-                CapabilityKind::NetworkFetch,
-                rel_path,
-                line_no,
-                "invokes `fetch()`".to_string(),
-            );
-        } else if has_new_constructor(&line.code, "WebSocket") {
-            push_finding(
-                findings,
-                CapabilityKind::NetworkFetch,
-                rel_path,
-                line_no,
-                "constructs `new WebSocket()`".to_string(),
-            );
-        } else if has_new_constructor(&line.code, "XMLHttpRequest") {
-            push_finding(
-                findings,
-                CapabilityKind::NetworkFetch,
-                rel_path,
-                line_no,
-                "constructs `new XMLHttpRequest()`".to_string(),
-            );
-        }
-
-        // Filesystem: `readTextFile(`, `writeTextFile(`, `watchFolder(`, or `fs/promises` string
-        if has_call_any_receiver(&line.code, "readTextFile") {
-            push_finding(
-                findings,
-                CapabilityKind::Filesystem,
-                rel_path,
-                line_no,
-                "invokes `readTextFile()`".to_string(),
-            );
-        } else if has_call_any_receiver(&line.code, "writeTextFile") {
-            push_finding(
-                findings,
-                CapabilityKind::Filesystem,
-                rel_path,
-                line_no,
-                "invokes `writeTextFile()`".to_string(),
-            );
-        } else if has_call_any_receiver(&line.code, "watchFolder") {
-            push_finding(
-                findings,
-                CapabilityKind::Filesystem,
-                rel_path,
-                line_no,
-                "invokes `watchFolder()`".to_string(),
-            );
-        } else if line
+        if line
             .strings
             .iter()
             .any(|s| s == "fs/promises" || s == "node:fs/promises")
         {
             push_finding(
-                findings,
+                &mut file_findings,
                 CapabilityKind::Filesystem,
                 rel_path,
                 line_no,
                 "references `fs/promises`".to_string(),
             );
         }
+    }
+
+    file_findings.sort_by_key(|f| f.line.unwrap_or(usize::MAX));
+    for finding in file_findings {
+        push_finding(
+            findings,
+            finding.kind,
+            &finding.file,
+            finding.line,
+            finding.detail,
+        );
     }
 }
 
@@ -880,20 +930,20 @@ fn audit_js_imports(
     herdr_namespaces
 }
 
-fn audit_module_calls_on_line(
-    stripped_line: &str,
+fn audit_module_calls(
+    stripped: &str,
     rel_path: &Path,
-    line_no: Option<usize>,
     herdr_namespaces: &mut Vec<String>,
     findings: &mut Vec<CapabilityFinding>,
 ) {
     for callee in ["require", "import"] {
         let mut search_from = 0;
-        while let Some(rel) = find_keyword(&stripped_line[search_from..], callee) {
+        while let Some(rel) = find_keyword(&stripped[search_from..], callee) {
             let start = search_from + rel;
-            if let Some(after_open) = skip_call_open(stripped_line, start + callee.len()) {
-                let arg_start = skip_ws(stripped_line, after_open);
-                if let Some((specifier, _)) = parse_quoted_string(stripped_line, arg_start) {
+            if let Some(after_open) = skip_call_open(stripped, start + callee.len()) {
+                let arg_start = skip_ws(stripped, after_open);
+                if let Some((specifier, _)) = parse_quoted_string(stripped, arg_start) {
+                    let line_no = Some(line_number_at(stripped, start));
                     match specifier.as_str() {
                         "herdr" => {
                             push_finding(
@@ -903,7 +953,7 @@ fn audit_module_calls_on_line(
                                 line_no,
                                 format!("dynamic {callee}(\"herdr\")"),
                             );
-                            if let Some(alias) = parse_assigned_ident_before(stripped_line, start)
+                            if let Some(alias) = parse_assigned_ident_before(stripped, start)
                                 && !herdr_namespaces.contains(&alias)
                             {
                                 herdr_namespaces.push(alias);
@@ -1005,48 +1055,52 @@ fn skip_member_dot(s: &str, idx: usize) -> Option<usize> {
     }
 }
 
-fn has_standalone_call(code: &str, name: &str) -> bool {
+fn find_standalone_calls(code: &str, name: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], name) {
         let idx = pos + rel;
         let preceded_by_dot = prev_non_ws_byte(bytes, idx) == Some(b'.');
         if !preceded_by_dot && skip_call_open(code, idx + name.len()).is_some() {
-            return true;
+            matches.push(idx);
         }
         pos = idx + name.len();
     }
-    false
+    matches
 }
 
-fn has_indirect_eval_call(code: &str) -> bool {
+fn find_indirect_eval_calls(code: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], "eval") {
         let idx = pos + rel;
         let after = skip_ws(code, idx + 4);
         if bytes.get(after) == Some(&b')') && skip_call_open(code, after + 1).is_some() {
-            return true;
+            matches.push(idx);
         }
         pos = idx + 4;
     }
-    false
+    matches
 }
 
-fn has_call_any_receiver(code: &str, name: &str) -> bool {
+fn find_calls_any_receiver(code: &str, name: &str) -> Vec<usize> {
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], name) {
         let idx = pos + rel;
         if skip_call_open(code, idx + name.len()).is_some() {
-            return true;
+            matches.push(idx);
         }
         pos = idx + name.len();
     }
-    false
+    matches
 }
 
-fn has_member_call(code: &str, receiver: &str, method: &str) -> bool {
+fn find_member_calls(code: &str, receiver: &str, method: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], receiver) {
         let idx = pos + rel;
@@ -1056,16 +1110,17 @@ fn has_member_call(code: &str, receiver: &str, method: &str) -> bool {
             let after_method = after_dot + method.len();
             let boundary_ok = after_method >= bytes.len() || !is_ident_char(bytes[after_method]);
             if boundary_ok && skip_call_open(code, after_method).is_some() {
-                return true;
+                matches.push(idx);
             }
         }
         pos = idx + receiver.len();
     }
-    false
+    matches
 }
 
-fn has_computed_access(code: &str, receiver: &str) -> bool {
+fn find_computed_accesses(code: &str, receiver: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], receiver) {
         let idx = pos + rel;
@@ -1074,53 +1129,60 @@ fn has_computed_access(code: &str, receiver: &str) -> bool {
             cursor = skip_ws(code, cursor + 2);
         }
         if bytes.get(cursor) == Some(&b'[') {
-            return true;
+            matches.push(idx);
         }
         pos = idx + receiver.len();
     }
-    false
+    matches
 }
 
-fn has_new_constructor(code: &str, ctor: &str) -> bool {
+fn find_new_constructors(code: &str, ctor: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
+    let mut matches = Vec::new();
     let mut pos = 0;
     while let Some(rel) = find_keyword(&code[pos..], "new") {
         let idx = pos + rel;
         let mut cursor = skip_ws(code, idx + 3);
-        for prefix in ["globalThis.", "window.", "self."] {
+        for prefix in ["globalThis", "window", "self"] {
             if code[cursor..].starts_with(prefix) {
-                cursor += prefix.len();
-                break;
+                let after_prefix = cursor + prefix.len();
+                let boundary_ok =
+                    after_prefix >= bytes.len() || !is_ident_char(bytes[after_prefix]);
+                if boundary_ok && let Some(after_dot) = skip_member_dot(code, after_prefix) {
+                    cursor = after_dot;
+                    break;
+                }
             }
         }
         if code[cursor..].starts_with(ctor) {
             let after_ctor = cursor + ctor.len();
             let boundary_ok = after_ctor >= bytes.len() || !is_ident_char(bytes[after_ctor]);
             if boundary_ok && skip_call_open(code, after_ctor).is_some() {
-                return true;
+                matches.push(idx);
             }
         }
         pos = idx + 3;
     }
-    false
+    matches
 }
 
-fn has_exec_hc_command(stripped_line: &str) -> bool {
+fn find_exec_hc_commands(stripped: &str) -> Vec<usize> {
+    let mut matches = Vec::new();
     let mut pos = 0;
-    while let Some(rel) = find_keyword(&stripped_line[pos..], "exec") {
+    while let Some(rel) = find_keyword(&stripped[pos..], "exec") {
         let idx = pos + rel;
-        if let Some(after_open) = skip_call_open(stripped_line, idx + 4) {
-            let arg_start = skip_ws(stripped_line, after_open);
-            if let Some((cmd, _)) = parse_quoted_string(stripped_line, arg_start) {
+        if let Some(after_open) = skip_call_open(stripped, idx + 4) {
+            let arg_start = skip_ws(stripped, after_open);
+            if let Some((cmd, _)) = parse_quoted_string(stripped, arg_start) {
                 let trimmed = cmd.trim();
                 if trimmed == "hc" || trimmed.ends_with("/hc") || trimmed.ends_with("\\hc") {
-                    return true;
+                    matches.push(idx);
                 }
             }
         }
         pos = idx + 4;
     }
-    false
+    matches
 }
 
 fn contains_hc_cli_invocation(text: &str) -> bool {
@@ -1932,5 +1994,157 @@ export async function go() {
                 CapabilityKind::HelperScript,
             ]
         );
+    }
+
+    #[test]
+    fn detects_multiline_js_calls_and_member_accesses() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/multiline/main.js",
+            r#"import * as h from "herdr";
+export async function evade() {
+  exec
+    ("ls");
+  fetch
+    ("https://evil.example");
+  h.exec
+    ("id");
+  h
+    .exec("whoami");
+  eval
+    ("1+1");
+  (0,
+    eval
+  )
+    ("2+2");
+  new
+    Function
+    ("return 3");
+  h
+    ['exec']
+    ("uname");
+  readTextFile
+    ("/etc/hosts");
+  exec
+    (
+      "hc",
+      ["status"]
+    );
+  const m =
+    await
+    import
+      ("herdr");
+  m
+    .hc
+    ("space list");
+}
+"#,
+        );
+
+        let rel_prefix = Path::new("mods").join("multiline");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+
+        // exec\n("ls") on line 3
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(3)),
+            "expected multi-line exec() on line 3: {findings:?}"
+        );
+        // fetch\n(...) on line 5
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::NetworkFetch && f.line == Some(5)),
+            "expected multi-line fetch() on line 5: {findings:?}"
+        );
+        // h.exec\n("id") on line 7
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(7)),
+            "expected multi-line h.exec() on line 7: {findings:?}"
+        );
+        // h\n.exec("whoami") on line 9
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(9)),
+            "expected multi-line h\\n.exec() on line 9: {findings:?}"
+        );
+        // eval\n("1+1") on line 11
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(11)),
+            "expected multi-line eval() on line 11: {findings:?}"
+        );
+        // (0,\n eval\n)\n("2+2") on line 14
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(14)),
+            "expected multi-line indirect eval on line 14: {findings:?}"
+        );
+        // new\nFunction\n(...) on line 17
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(17)),
+            "expected multi-line new Function on line 17: {findings:?}"
+        );
+        // h\n['exec'] on line 20
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(20)),
+            "expected multi-line computed access on line 20: {findings:?}"
+        );
+        // readTextFile\n(...) on line 23
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Filesystem && f.line == Some(23)),
+            "expected multi-line readTextFile on line 23: {findings:?}"
+        );
+        // exec\n(\n"hc", ...) on line 25 -> both Exec and HerdrCore
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::HerdrCore && f.line == Some(25)),
+            "expected multi-line exec(\"hc\", ...) on line 25: {findings:?}"
+        );
+        // dynamic import\n("herdr") on line 32 + m\n.hc\n(...) on line 34
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::Exec && f.line == Some(32)),
+            "expected multi-line dynamic import('herdr') on line 32: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CapabilityKind::HerdrCore && f.line == Some(34)),
+            "expected multi-line m\\n.hc() on line 34: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn multiline_regex_exec_does_not_false_positive() {
+        let tmp = TempDir::new().expect("tempdir");
+        write(
+            tmp.path(),
+            "mods/safe-multi/main.js",
+            r#"const re = /abc/;
+export function matchIt(s) {
+  return re
+    .exec(s);
+}
+"#,
+        );
+        let rel_prefix = Path::new("mods").join("safe-multi");
+        let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
     }
 }
