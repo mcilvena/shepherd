@@ -7,6 +7,7 @@ use crate::allowlist::{self, normalize_repo_slug};
 use crate::cli::RepoCommand;
 use crate::config;
 use crate::error::{Result, ShepherdError};
+pub use crate::git::validate_repo_alias;
 use crate::git::{self, GitClient};
 use crate::model::RepoSource;
 use crate::paths::AppPaths;
@@ -204,13 +205,16 @@ pub fn add_repo(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    if let Some(ref target_ref) = normalized_ref {
+        git::validate_git_ref(target_ref)?;
+    }
 
     let resolved_remote = git::expand_remote(
         trimmed_remote,
         effective_cfg.effective_github_host(),
         effective_cfg.effective_git_protocol(),
     );
-    let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &resolved_alias);
+    let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &resolved_alias)?;
 
     if cache_path.exists() {
         fs::remove_dir_all(&cache_path)?;
@@ -249,7 +253,7 @@ pub fn list_repos(paths: &AppPaths) -> Result<RepoListOutput> {
 
     let mut entries = Vec::with_capacity(effective_cfg.repos.len());
     for repo in &effective_cfg.repos {
-        let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &repo.alias);
+        let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &repo.alias)?;
         let cached = cache_path.join(".git").exists();
         let head_sha = if cached {
             GitClient::head_sha(&cache_path).ok()
@@ -282,6 +286,7 @@ pub fn list_repos(paths: &AppPaths) -> Result<RepoListOutput> {
 
 /// Remove a repository alias from user `config.toml` and delete its cached clone directory if present.
 pub fn remove_repo(paths: &AppPaths, alias: &str) -> Result<RepoRemoveOutput> {
+    let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), alias)?;
     let config_path = paths.config_file();
     let mut user_cfg = config::load(&config_path)?;
 
@@ -294,7 +299,6 @@ pub fn remove_repo(paths: &AppPaths, alias: &str) -> Result<RepoRemoveOutput> {
     let removed = user_cfg.repos.remove(pos);
     config::save(&config_path, &user_cfg)?;
 
-    let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), alias);
     let cache_removed = if cache_path.exists() {
         fs::remove_dir_all(&cache_path)?;
         true
@@ -335,7 +339,7 @@ pub fn sync_repos(paths: &AppPaths, alias: Option<&str>) -> Result<RepoSyncOutpu
     for repo in targets {
         allowlist::check_remote_allowed(&repo.remote, &effective_cfg)?;
 
-        let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &repo.alias);
+        let cache_path = GitClient::repo_dir(paths.repos_cache_dir(), &repo.alias)?;
         let resolved_remote = git::expand_remote(
             &repo.remote,
             effective_cfg.effective_github_host(),
@@ -371,42 +375,6 @@ pub fn sync_repos(paths: &AppPaths, alias: Option<&str>) -> Result<RepoSyncOutpu
     }
 
     Ok(RepoSyncOutput { synced })
-}
-
-/// Validate a repository alias (`[a-z0-9][a-z0-9-_]*`).
-pub fn validate_repo_alias(alias: &str) -> Result<()> {
-    if alias.is_empty() {
-        return Err(ShepherdError::InvalidRepoAlias {
-            alias: alias.to_string(),
-            reason: "alias cannot be empty".to_string(),
-        });
-    }
-    if alias.contains("..") || alias.contains('/') || alias.contains('\\') {
-        return Err(ShepherdError::InvalidRepoAlias {
-            alias: alias.to_string(),
-            reason: "alias cannot contain path separators or '..'".to_string(),
-        });
-    }
-
-    let mut chars = alias.chars();
-    let Some(first) = chars.next() else {
-        unreachable!("checked non-empty above");
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return Err(ShepherdError::InvalidRepoAlias {
-            alias: alias.to_string(),
-            reason: "alias must start with a lowercase letter or digit".to_string(),
-        });
-    }
-
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-        return Err(ShepherdError::InvalidRepoAlias {
-            alias: alias.to_string(),
-            reason: "alias may only contain lowercase letters, digits, '-' and '_'".to_string(),
-        });
-    }
-
-    Ok(())
 }
 
 /// Derive a safe default repository alias from a remote URL, shorthand, or local path.
@@ -766,7 +734,7 @@ mod tests {
         run(&paths, RepoCommand::Sync { alias: None }, false).expect("run sync human");
 
         // Manually delete cache dir before `remove_repo`
-        let cache_dir = GitClient::repo_dir(paths.repos_cache_dir(), "my-alias");
+        let cache_dir = GitClient::repo_dir(paths.repos_cache_dir(), "my-alias").expect("alias");
         fs::remove_dir_all(&cache_dir).expect("delete cache dir");
         let removed = remove_repo(&paths, "my-alias").expect("remove without cache");
         assert!(!removed.cache_removed);
@@ -780,5 +748,73 @@ mod tests {
         assert!(is_default_repo(Some("corp"), &source));
         assert!(is_default_repo(Some("acme/herdr-packages"), &source));
         assert!(!is_default_repo(Some("acme/other"), &source));
+    }
+
+    #[test]
+    fn unsafe_aliases_in_config_cannot_delete_outside_cache() {
+        let tmp = TempDir::new().expect("tempdir");
+        let paths = test_paths(&tmp);
+        let (upstream, _) = create_local_repo(tmp.path(), "upstream-repo");
+        let upstream_str = upstream.to_str().expect("utf8").to_string();
+
+        // Create directories outside `paths.repos_cache_dir()` that a path traversal or absolute alias would hit.
+        fs::create_dir_all(paths.repos_cache_dir()).expect("create repos cache dir");
+        let cache_parent = paths
+            .repos_cache_dir()
+            .parent()
+            .expect("cache parent")
+            .to_path_buf();
+        let sibling_victim = cache_parent.join("victim");
+        fs::create_dir_all(&sibling_victim).expect("create sibling victim");
+        let sibling_sentinel = sibling_victim.join("keep.txt");
+        fs::write(&sibling_sentinel, "do not delete").expect("write sibling sentinel");
+
+        let abs_victim = tmp.path().join("absolute-victim");
+        fs::create_dir_all(&abs_victim).expect("create abs victim");
+        let abs_sentinel = abs_victim.join("keep.txt");
+        fs::write(&abs_sentinel, "do not delete").expect("write abs sentinel");
+
+        let abs_alias = abs_victim.to_str().expect("utf8").to_string();
+        for bad_alias in ["..", "../victim", abs_alias.as_str()] {
+            let cfg = Config {
+                repos: vec![RepoSource {
+                    alias: bad_alias.to_string(),
+                    remote: upstream_str.clone(),
+                    default_ref: None,
+                }],
+                ..Config::default()
+            };
+            config::save(&paths.config_file(), &cfg).expect("save hand-edited config");
+
+            assert!(matches!(
+                remove_repo(&paths, bad_alias),
+                Err(ShepherdError::InvalidRepoAlias { .. })
+            ));
+            assert!(matches!(
+                sync_repos(&paths, Some(bad_alias)),
+                Err(ShepherdError::InvalidRepoAlias { .. })
+            ));
+            assert!(matches!(
+                sync_repos(&paths, None),
+                Err(ShepherdError::InvalidRepoAlias { .. })
+            ));
+            assert!(matches!(
+                list_repos(&paths),
+                Err(ShepherdError::InvalidRepoAlias { .. })
+            ));
+
+            assert!(
+                sibling_sentinel.is_file(),
+                "sibling victim deleted for alias '{bad_alias}'"
+            );
+            assert!(
+                abs_sentinel.is_file(),
+                "absolute victim deleted for alias '{bad_alias}'"
+            );
+            assert!(
+                cache_parent.is_dir(),
+                "cache parent deleted for alias '{bad_alias}'"
+            );
+        }
     }
 }

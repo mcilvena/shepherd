@@ -68,6 +68,10 @@ pub enum ShepherdError {
     #[error("invalid repository alias '{alias}': {reason}")]
     InvalidRepoAlias { alias: String, reason: String },
 
+    /// Invalid Git reference name (branch, tag, or commit SHA).
+    #[error("invalid git ref '{git_ref}': {reason}")]
+    InvalidGitRef { git_ref: String, reason: String },
+
     /// Invalid or empty repository remote specification.
     #[error("invalid repository remote '{remote}': {reason}")]
     InvalidRemote { remote: String, reason: String },

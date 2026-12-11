@@ -115,14 +115,94 @@ fn is_valid_shorthand_segment(seg: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Validate a repository alias (`[a-z0-9][a-z0-9-_]*`) so it can safely be used
+/// as a single child directory name under the repos cache directory.
+pub fn validate_repo_alias(alias: &str) -> Result<()> {
+    if alias.is_empty() {
+        return Err(ShepherdError::InvalidRepoAlias {
+            alias: alias.to_string(),
+            reason: "alias cannot be empty".to_string(),
+        });
+    }
+    if alias.contains("..") || alias.contains('/') || alias.contains('\\') {
+        return Err(ShepherdError::InvalidRepoAlias {
+            alias: alias.to_string(),
+            reason: "alias cannot contain path separators or '..'".to_string(),
+        });
+    }
+
+    let mut chars = alias.chars();
+    let Some(first) = chars.next() else {
+        unreachable!("checked non-empty above");
+    };
+    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return Err(ShepherdError::InvalidRepoAlias {
+            alias: alias.to_string(),
+            reason: "alias must start with a lowercase letter or digit".to_string(),
+        });
+    }
+
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        return Err(ShepherdError::InvalidRepoAlias {
+            alias: alias.to_string(),
+            reason: "alias may only contain lowercase letters, digits, '-' and '_'".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+/// Validate a Git ref (branch name, tag, or commit SHA) and block option injection
+/// (such as values starting with `-`).
+pub fn validate_git_ref(git_ref: &str) -> Result<()> {
+    if git_ref.is_empty() || git_ref.trim() != git_ref {
+        return Err(ShepherdError::InvalidGitRef {
+            git_ref: git_ref.to_string(),
+            reason: "ref cannot be empty or have leading/trailing whitespace".to_string(),
+        });
+    }
+    if git_ref.starts_with('-') {
+        return Err(ShepherdError::InvalidGitRef {
+            git_ref: git_ref.to_string(),
+            reason: "ref cannot start with '-'".to_string(),
+        });
+    }
+    if git_ref.chars().any(|c| c.is_whitespace() || c.is_control())
+        || git_ref.contains("..")
+        || git_ref.contains("@{")
+        || git_ref.contains('\\')
+    {
+        return Err(ShepherdError::InvalidGitRef {
+            git_ref: git_ref.to_string(),
+            reason: "ref contains forbidden characters or sequences".to_string(),
+        });
+    }
+
+    let output = GitClient::run_raw(
+        None,
+        &["check-ref-format", "--allow-onelevel", git_ref],
+        "install git and ensure it is on PATH",
+    )?;
+    if !output.status.success() {
+        return Err(ShepherdError::InvalidGitRef {
+            git_ref: git_ref.to_string(),
+            reason: "ref is not a valid git reference format".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 /// Adapter boundary for `git` CLI operations (cloning, fetching, pinning refs).
 #[derive(Debug, Default)]
 pub struct GitClient;
 
 impl GitClient {
-    /// Compute the local cache directory for a repository alias.
-    pub fn repo_dir(cache_dir: &Path, alias: &str) -> PathBuf {
-        cache_dir.join(alias)
+    /// Compute the local cache directory for a repository alias after validating that `alias`
+    /// cannot escape `cache_dir`.
+    pub fn repo_dir(cache_dir: &Path, alias: &str) -> Result<PathBuf> {
+        validate_repo_alias(alias)?;
+        Ok(cache_dir.join(alias))
     }
 
     /// Initialize a new Git repository in `dir`.
@@ -133,6 +213,10 @@ impl GitClient {
 
     /// Clone `remote_url` into `dest`, optionally checking out `git_ref` (branch, tag, or commit SHA).
     pub fn clone_repo(remote_url: &str, dest: &Path, git_ref: Option<&str>) -> Result<()> {
+        if let Some(target_ref) = git_ref {
+            validate_git_ref(target_ref)?;
+        }
+
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -169,6 +253,7 @@ impl GitClient {
     /// If `refs/remotes/origin/<git_ref>` exists, updates/creates local branch `<git_ref>`
     /// to point at `origin/<git_ref>` cleanly.
     pub fn checkout_ref(repo_dir: &Path, git_ref: &str) -> Result<()> {
+        validate_git_ref(git_ref)?;
         let remote_branch_ref = format!("refs/remotes/origin/{git_ref}");
         if Self::ref_exists(repo_dir, &remote_branch_ref)? {
             Self::run_checked(
@@ -189,6 +274,9 @@ impl GitClient {
     /// Fetch updates and advance `repo_dir` to `git_ref` (or the tracked remote branch),
     /// returning the updated `HEAD` commit SHA.
     pub fn sync_repo(repo_dir: &Path, git_ref: Option<&str>) -> Result<String> {
+        if let Some(target_ref) = git_ref {
+            validate_git_ref(target_ref)?;
+        }
         Self::fetch_repo(repo_dir)?;
 
         if let Some(target_ref) = git_ref {
@@ -285,7 +373,7 @@ impl GitClient {
 
     fn run_raw(dir: Option<&Path>, args: &[&str], missing_hint: &'static str) -> Result<Output> {
         let mut cmd = Command::new("git");
-        cmd.args(args);
+        cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
         if let Some(cwd) = dir {
             cmd.current_dir(cwd);
         }
@@ -448,16 +536,48 @@ mod tests {
     }
 
     #[test]
-    fn repo_dir_joins_cache_dir_and_alias() {
-        let dir = GitClient::repo_dir(Path::new("/cache/repos"), "acme");
+    fn repo_dir_joins_cache_dir_and_validates_alias() {
+        let dir = GitClient::repo_dir(Path::new("/cache/repos"), "acme").expect("valid alias");
         assert_eq!(dir, PathBuf::from("/cache/repos/acme"));
+
+        for bad in ["..", "../backups", "/tmp/evil", "a/b", "", "BadAlias"] {
+            let err = GitClient::repo_dir(Path::new("/cache/repos"), bad)
+                .expect_err(&format!("unsafe alias must be rejected: {bad}"));
+            assert!(matches!(err, ShepherdError::InvalidRepoAlias { .. }));
+        }
+    }
+
+    #[test]
+    fn validate_git_ref_blocks_option_injection_and_malformed_refs() {
+        for good in [
+            "main",
+            "release/v1.0",
+            "v1.0.0-rc.1",
+            "0123456",
+            "0123456789abcdef0123456789abcdef01234567",
+            "refs/tags/v1.0.0",
+        ] {
+            assert!(validate_git_ref(good).is_ok(), "expected valid ref: {good}");
+        }
+
+        for bad in [
+            "", "-b", "--orphan", "--force", "--detach", "bad ref", "a..b", "main@{0}",
+        ] {
+            assert!(
+                matches!(
+                    validate_git_ref(bad),
+                    Err(ShepherdError::InvalidGitRef { .. })
+                ),
+                "expected invalid ref to be rejected: {bad}"
+            );
+        }
     }
 
     #[test]
     fn clone_fetch_checkout_and_sync_work_against_local_repo() {
         let (tmp, upstream, sha1) = init_sample_repo();
         let cache = tmp.path().join("cache");
-        let clone_dir = GitClient::repo_dir(&cache, "sample");
+        let clone_dir = GitClient::repo_dir(&cache, "sample").expect("valid alias");
 
         // Clone default branch
         GitClient::clone_repo(upstream.to_str().expect("utf8"), &clone_dir, None)
@@ -506,8 +626,28 @@ mod tests {
             None
         );
 
+        // Option injection via leading '-' is rejected before git checkout/clone/sync runs
+        assert!(matches!(
+            GitClient::checkout_ref(&clone_dir, "--orphan"),
+            Err(ShepherdError::InvalidGitRef { .. })
+        ));
+        assert!(matches!(
+            GitClient::sync_repo(&clone_dir, Some("--force")),
+            Err(ShepherdError::InvalidGitRef { .. })
+        ));
+        let inject_dir = GitClient::repo_dir(&cache, "inject-test").expect("valid alias");
+        assert!(matches!(
+            GitClient::clone_repo(
+                upstream.to_str().expect("utf8"),
+                &inject_dir,
+                Some("--orphan"),
+            ),
+            Err(ShepherdError::InvalidGitRef { .. })
+        ));
+        assert!(!inject_dir.exists());
+
         // Clone pinned directly to commit SHA
-        let pinned_dir = GitClient::repo_dir(&cache, "pinned");
+        let pinned_dir = GitClient::repo_dir(&cache, "pinned").expect("valid alias");
         GitClient::clone_repo(upstream.to_str().expect("utf8"), &pinned_dir, Some(&sha1))
             .expect("clone pinned sha");
         assert_eq!(GitClient::head_sha(&pinned_dir).expect("pinned sha"), sha1);
@@ -517,7 +657,7 @@ mod tests {
         );
 
         // Cloning with an invalid ref cleans up destination directory
-        let bad_dir = GitClient::repo_dir(&cache, "bad-ref");
+        let bad_dir = GitClient::repo_dir(&cache, "bad-ref").expect("valid alias");
         let err = GitClient::clone_repo(
             upstream.to_str().expect("utf8"),
             &bad_dir,

@@ -127,6 +127,10 @@ pub fn normalize_repo_slug(remote: &str) -> Option<String> {
 /// Rules:
 /// - When both allowlists are empty, all remotes (including local paths) are permitted.
 /// - When either allowlist is non-empty, local paths and unrecognized remotes are rejected.
+/// - When either allowlist is non-empty, explicit hostnames must match
+///   `config.effective_github_host()` (case-insensitive, port stripped) or `herdr.dev`;
+///   shorthand `owner/repo` remotes (no host) are allowed because they expand to the
+///   configured GitHub host.
 /// - When `allowed_orgs` is non-empty, the normalized owner must match an entry (case-insensitive).
 /// - When `allowed_repos` is non-empty, the normalized `owner/repo` must match an entry (case-insensitive).
 pub fn check_remote_allowed(remote: &str, config: &Config) -> Result<()> {
@@ -146,6 +150,18 @@ pub fn check_remote_allowed(remote: &str, config: &Config) -> Result<()> {
             reason,
         });
     };
+
+    if let Some(ref host) = parsed.host {
+        let expected_host = normalize_host(config.effective_github_host());
+        if !host.eq_ignore_ascii_case("herdr.dev") && !host.eq_ignore_ascii_case(&expected_host) {
+            return Err(ShepherdError::NotAllowed {
+                remote: trimmed.to_string(),
+                reason: format!(
+                    "host '{host}' is not allowed (expected '{expected_host}' or 'herdr.dev')"
+                ),
+            });
+        }
+    }
 
     if !config.allowed_orgs.is_empty() {
         let org_allowed = config
@@ -281,6 +297,22 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     }
 }
 
+fn normalize_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = without_scheme
+        .split_once('/')
+        .map_or(without_scheme, |(auth, _)| auth);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, after_at)| after_at);
+    let host = host_port
+        .split_once(':')
+        .map_or(host_port, |(h, _)| h)
+        .trim();
+    host.to_ascii_lowercase()
+}
+
 fn is_windows_drive(left: &str, right: &str) -> bool {
     left.len() == 1
         && left.as_bytes()[0].is_ascii_alphabetic()
@@ -408,7 +440,8 @@ mod tests {
 
         assert!(check_remote_allowed("acme/herdr-packages", &cfg).is_ok());
         assert!(check_remote_allowed("ACME-ENG/Tools", &cfg).is_ok());
-        assert!(check_remote_allowed("git@github.acme.com:acme/layouts.git", &cfg).is_ok());
+        assert!(check_remote_allowed("git@github.com:acme/layouts.git", &cfg).is_ok());
+        assert!(check_remote_allowed("https://github.com/acme/layouts.git", &cfg).is_ok());
         assert!(check_remote_allowed("herdr.dev/mods/acme/pr-panel", &cfg).is_ok());
 
         let err = check_remote_allowed("untrusted/herdr-packages", &cfg)
@@ -420,6 +453,49 @@ mod tests {
             .expect_err("local path must be rejected when allowlist is active");
         assert!(matches!(local_err, ShepherdError::NotAllowed { .. }));
         assert!(local_err.to_string().contains("local filesystem paths"));
+    }
+
+    #[test]
+    fn allowlist_blocks_untrusted_hosts_and_respects_github_host() {
+        let default_host_cfg = Config {
+            allowed_orgs: vec!["acme".to_string()],
+            ..Config::default()
+        };
+
+        // Untrusted hosts must be rejected even when owner matches allowed_orgs
+        for bypass in [
+            "https://evil.example/acme/x",
+            "git@evil.example:acme/x",
+            "https://github.com@evil.example/acme/x",
+            "ssh://git@evil.example:2222/acme/x.git",
+            "git@github.acme.com:acme/layouts.git",
+        ] {
+            let err = check_remote_allowed(bypass, &default_host_cfg)
+                .expect_err(&format!("untrusted host must be rejected: {bypass}"));
+            assert!(matches!(err, ShepherdError::NotAllowed { .. }));
+            assert!(err.to_string().contains("host"));
+        }
+
+        // Configured GHES host is permitted (case-insensitive, port stripped), while github.com is rejected
+        let ghes_cfg = Config {
+            github_host: Some("GitHub.Acme.com:8443".to_string()),
+            allowed_orgs: vec!["acme".to_string()],
+            ..Config::default()
+        };
+        assert!(check_remote_allowed("acme/layouts", &ghes_cfg).is_ok());
+        assert!(check_remote_allowed("herdr.dev/mods/acme/panel", &ghes_cfg).is_ok());
+        assert!(
+            check_remote_allowed("https://github.acme.com/acme/layouts.git", &ghes_cfg).is_ok()
+        );
+        assert!(check_remote_allowed("git@github.acme.com:acme/layouts.git", &ghes_cfg).is_ok());
+        assert!(matches!(
+            check_remote_allowed("https://github.com/acme/layouts.git", &ghes_cfg),
+            Err(ShepherdError::NotAllowed { .. })
+        ));
+        assert!(matches!(
+            check_remote_allowed("https://github.acme.com@evil.example/acme/x", &ghes_cfg),
+            Err(ShepherdError::NotAllowed { .. })
+        ));
     }
 
     #[test]
