@@ -38,6 +38,9 @@ pub struct RepoSource {
 pub struct Config {
     #[serde(default = "default_schema_version")]
     pub version: u32,
+    /// Default repository used when no repo qualifier is specified (alias or `owner/repo` / Git URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_repo: Option<String>,
     #[serde(default)]
     pub repos: Vec<RepoSource>,
 }
@@ -46,6 +49,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: default_schema_version(),
+            default_repo: None,
             repos: Vec::new(),
         }
     }
@@ -146,6 +150,7 @@ mod tests {
     fn config_toml_round_trip() {
         let cfg = Config {
             version: 1,
+            default_repo: Some("acme/herdr-packages".to_string()),
             repos: vec![RepoSource {
                 alias: "acme-herdr".to_string(),
                 remote: "acme/herdr-packages".to_string(),

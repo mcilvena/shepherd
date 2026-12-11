@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::config;
 use crate::error::Result;
 use crate::git::{ToolStatus, probe_tool};
 use crate::herdr::ShippedInventory;
@@ -13,6 +14,7 @@ struct DoctorReport {
     shipped_layouts: Option<usize>,
     shipped_mods: Option<usize>,
     config_exists: bool,
+    default_repo: Option<String>,
     lock_exists: bool,
     git: ToolStatus,
     gh: ToolStatus,
@@ -35,13 +37,22 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
         (None, None)
     };
 
+    let config_path = paths.config_file();
+    let config_exists = config_path.is_file();
+    let default_repo = if config_exists {
+        config::load(&config_path)?.default_repo
+    } else {
+        None
+    };
+
     let report = DoctorReport {
         paths: paths.clone(),
         herdr_home_exists,
         installed_json_exists,
         shipped_layouts,
         shipped_mods,
-        config_exists: paths.config_file().is_file(),
+        config_exists,
+        default_repo,
         lock_exists: paths.lock_file().is_file(),
         git: probe_tool("git"),
         gh: probe_tool("gh"),
@@ -81,6 +92,10 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
             report.paths.config_dir.display(),
             if report.config_exists { "yes" } else { "no" },
             if report.lock_exists { "yes" } else { "no" }
+        );
+        println!(
+            "  default repo:   {}",
+            report.default_repo.as_deref().unwrap_or("(none)")
         );
         println!("  cache dir:      {}", report.paths.cache_dir.display());
         print_tool("git (required)", &report.git);

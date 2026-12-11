@@ -40,6 +40,18 @@ pub enum ShepardError {
     #[error("command '{command}' is not yet implemented")]
     NotImplemented { command: &'static str },
 
+    /// Config file already exists when running `config init` without `--force`.
+    #[error("config file already exists at {0} (use --force to overwrite)")]
+    ConfigAlreadyExists(PathBuf),
+
+    /// Unknown configuration key requested via `config get|set|unset`.
+    #[error("unknown config key '{key}' (valid keys: {valid_keys})")]
+    UnknownConfigKey { key: String, valid_keys: String },
+
+    /// Invalid value supplied for a configuration key.
+    #[error("invalid value for config key '{key}': {reason}")]
+    InvalidConfigValue { key: String, reason: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

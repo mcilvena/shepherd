@@ -18,6 +18,12 @@ Shepard provides a single-binary CLI to add shared GitHub repositories, inspect 
 
 ```text
 shepard doctor                  Check environment, tools, and Herdr home
+shepard config path             Show resolved path to ~/.config/shepard/config.toml
+shepard config init             Initialize config.toml (supports --default-repo)
+shepard config show             Display effective configuration
+shepard config get <key>        Read a config value (e.g. default_repo)
+shepard config set <key> <val>  Set a config value (e.g. default_repo acme/herdr-packages)
+shepard config unset <key>      Clear a config value
 shepard repo add <remote>       Register a shared GitHub/Git repository
 shepard repo list               List configured repositories
 shepard repo sync [alias]       Fetch latest commits for configured repos
@@ -30,7 +36,9 @@ shepard remove <package>        Safely remove a managed package
 shepard status                  Show managed packages and local drift
 ```
 
-> **Note:** Currently `shepard doctor` is functional; the remaining subcommands are wired in the CLI skeleton pending the design review in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Configuration lives in `~/.config/shepard/config.toml` (override via `SHEPARD_CONFIG_DIR` or `--config-dir`), including `default_repo` for pointing an engineering org at a central shared repository.
+
+> **Note:** Currently `shepard doctor` and `shepard config` are functional; the remaining subcommands are wired in the CLI skeleton pending the design review in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 

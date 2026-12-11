@@ -28,6 +28,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Manage Shepard's configuration (`config.toml`).
+    Config {
+        #[command(subcommand)]
+        action: ConfigCommand,
+    },
     /// Manage configured GitHub/Git repositories.
     Repo {
         #[command(subcommand)]
@@ -125,5 +130,40 @@ pub enum RepoCommand {
     Sync {
         /// Optional repository alias (syncs all if omitted).
         alias: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the resolved path to `config.toml`.
+    Path,
+    /// Initialize `config.toml` with optional defaults.
+    Init {
+        /// Default repository (`owner/repo`, Git URL, or configured alias).
+        #[arg(long)]
+        default_repo: Option<String>,
+        /// Overwrite an existing `config.toml`.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show the effective configuration.
+    #[command(visible_alias = "list")]
+    Show,
+    /// Get a configuration value (e.g. `default_repo`).
+    Get {
+        /// Configuration key name.
+        key: String,
+    },
+    /// Set a configuration value and save `config.toml`.
+    Set {
+        /// Configuration key name.
+        key: String,
+        /// Value to assign.
+        value: String,
+    },
+    /// Clear a configuration value and save `config.toml`.
+    Unset {
+        /// Configuration key name.
+        key: String,
     },
 }

@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod commands;
+pub mod config;
 pub mod error;
 pub mod git;
 pub mod herdr;
@@ -15,6 +16,7 @@ pub fn run(cli: Cli) -> Result<()> {
     let paths = AppPaths::resolve(cli.herdr_home.as_deref(), cli.config_dir.as_deref());
 
     match cli.command {
+        Commands::Config { action } => commands::config::run(&paths, action, cli.json),
         Commands::Doctor => commands::doctor::run(&paths, cli.json),
         Commands::Repo { action } => {
             let command = match action {

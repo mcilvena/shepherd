@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use directories::{BaseDirs, ProjectDirs};
+use directories::BaseDirs;
 use serde::Serialize;
 
 /// Resolved filesystem paths for Herdr and Shepard state.
@@ -14,28 +14,52 @@ pub struct AppPaths {
     pub cache_dir: PathBuf,
 }
 
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 impl AppPaths {
-    /// Resolve `AppPaths` from optional CLI overrides, environment variables, and OS defaults.
+    /// Resolve `AppPaths` from optional CLI overrides, environment variables, and defaults.
     ///
     /// Precedence:
-    /// - `herdr_home`: explicit `--herdr-home` (or `HERDR_APP_HOME` via clap) > `$HOME/.config/herdr-app`
-    /// - `config_dir`: explicit `--config-dir` (or `SHEPARD_CONFIG_DIR` via clap) > `ProjectDirs` config dir > `$HOME/.config/shepard`
-    /// - `cache_dir`: `<config_dir>/cache/repos` when `config_dir` is overridden, else `ProjectDirs` cache dir `/repos`
+    /// - `herdr_home`: `--herdr-home` > `HERDR_APP_HOME` > `$HOME/.config/herdr-app`
+    /// - `config_dir`: `--config-dir` > `SHEPARD_CONFIG_DIR` > `$XDG_CONFIG_HOME/shepard` > `$HOME/.config/shepard`
+    /// - `cache_dir`: `<config_dir>/cache/repos` when `config_dir` is overridden, else `$XDG_CACHE_HOME/shepard/repos` > `$HOME/.cache/shepard/repos`
     pub fn resolve(herdr_home_override: Option<&Path>, config_dir_override: Option<&Path>) -> Self {
         let home_dir = BaseDirs::new()
             .map(|b| b.home_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
 
+        Self::resolve_with_env(
+            herdr_home_override,
+            config_dir_override,
+            &home_dir,
+            non_empty_env("HERDR_APP_HOME"),
+            non_empty_env("SHEPARD_CONFIG_DIR"),
+            non_empty_env("XDG_CONFIG_HOME"),
+            non_empty_env("XDG_CACHE_HOME"),
+        )
+    }
+
+    fn resolve_with_env(
+        herdr_home_override: Option<&Path>,
+        config_dir_override: Option<&Path>,
+        home_dir: &Path,
+        env_herdr_home: Option<PathBuf>,
+        env_config_dir: Option<PathBuf>,
+        env_xdg_config: Option<PathBuf>,
+        env_xdg_cache: Option<PathBuf>,
+    ) -> Self {
         let herdr_home = herdr_home_override
             .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("HERDR_APP_HOME").map(PathBuf::from))
+            .or(env_herdr_home)
             .unwrap_or_else(|| home_dir.join(".config").join("herdr-app"));
 
         let explicit_config = config_dir_override
             .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("SHEPARD_CONFIG_DIR").map(PathBuf::from));
-
-        let project_dirs = ProjectDirs::from("", "", "shepard");
+            .or(env_config_dir);
 
         let (config_dir, cache_dir) = match explicit_config {
             Some(dir) => {
@@ -43,13 +67,11 @@ impl AppPaths {
                 (dir, cache)
             }
             None => {
-                let cfg = project_dirs
-                    .as_ref()
-                    .map(|p| p.config_dir().to_path_buf())
+                let cfg = env_xdg_config
+                    .map(|xdg| xdg.join("shepard"))
                     .unwrap_or_else(|| home_dir.join(".config").join("shepard"));
-                let cache = project_dirs
-                    .as_ref()
-                    .map(|p| p.cache_dir().join("repos"))
+                let cache = env_xdg_cache
+                    .map(|xdg| xdg.join("shepard").join("repos"))
                     .unwrap_or_else(|| home_dir.join(".cache").join("shepard").join("repos"));
                 (cfg, cache)
             }
@@ -103,10 +125,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_paths_use_dot_config_shepard() {
+        let home = Path::new("/home/alice");
+        let paths = AppPaths::resolve_with_env(None, None, home, None, None, None, None);
+
+        assert_eq!(paths.herdr_home, home.join(".config").join("herdr-app"));
+        assert_eq!(paths.config_dir, home.join(".config").join("shepard"));
+        assert_eq!(
+            paths.config_file(),
+            home.join(".config").join("shepard").join("config.toml")
+        );
+        assert_eq!(
+            paths.cache_dir,
+            home.join(".cache").join("shepard").join("repos")
+        );
+    }
+
+    #[test]
+    fn xdg_env_is_respected_when_no_explicit_override() {
+        let home = Path::new("/home/alice");
+        let paths = AppPaths::resolve_with_env(
+            None,
+            None,
+            home,
+            None,
+            None,
+            Some(PathBuf::from("/xdg/cfg")),
+            Some(PathBuf::from("/xdg/cache")),
+        );
+
+        assert_eq!(paths.config_dir, PathBuf::from("/xdg/cfg/shepard"));
+        assert_eq!(paths.cache_dir, PathBuf::from("/xdg/cache/shepard/repos"));
+    }
+
+    #[test]
     fn explicit_overrides_isolate_all_paths() {
         let herdr = Path::new("/tmp/custom-herdr");
         let cfg = Path::new("/tmp/custom-shepard");
-        let paths = AppPaths::resolve(Some(herdr), Some(cfg));
+        let paths = AppPaths::resolve_with_env(
+            Some(herdr),
+            Some(cfg),
+            Path::new("/home/alice"),
+            None,
+            None,
+            Some(PathBuf::from("/xdg/cfg")),
+            Some(PathBuf::from("/xdg/cache")),
+        );
 
         assert_eq!(paths.herdr_home, herdr);
         assert_eq!(paths.config_dir, cfg);

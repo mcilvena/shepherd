@@ -40,18 +40,19 @@ Shepard targets `herdr-app`'s file-based interface (`~/.config/herdr-app`, or `$
 ## 4. Module Layout & Local State
 
 ### Crate Structure
-- `src/cli.rs` — `clap` derive CLI definition (`repo`, `list`, `inspect`, `install`, `update`, `remove`, `status`, `doctor`).
-- `src/paths.rs` — Resolves `herdr_home` (`--herdr-home` / `HERDR_APP_HOME` / `~/.config/herdr-app`), `config_dir`, and `cache_dir`.
+- `src/cli.rs` — `clap` derive CLI definition (`config`, `repo`, `list`, `inspect`, `install`, `update`, `remove`, `status`, `doctor`).
+- `src/paths.rs` — Resolves `herdr_home` (`--herdr-home` / `HERDR_APP_HOME` / `~/.config/herdr-app`), `config_dir` (`~/.config/shepard` or `$XDG_CONFIG_HOME/shepard`), and `cache_dir` (`~/.cache/shepard/repos`).
+- `src/config.rs` — Persistence (`load`/`save`) and key management (`ConfigKey`, `default_repo`) for `~/.config/shepard/config.toml`.
 - `src/model.rs` — Core serializable types for `Config`, `Lockfile`, `DiscoveredPackage`, and `CapabilityFinding`.
 - `src/herdr.rs` — Parses Herdr's `installed.json` (`ShippedInventory`) and filters Herdr-generated support files.
 - `src/git.rs` — External tool probing (`git`, `gh`, `herdr-app`) and adapter boundaries for `GitClient` / `GhClient`.
 - `src/error.rs` — Typed `ShepardError` enum for domain and I/O errors.
-- `src/commands/` — Subcommand implementations (starting with `doctor`).
+- `src/commands/` — Subcommand implementations (`config`, `doctor`).
 
-### Local State (`config_dir`)
-- `config.toml` — Configured repository sources (`alias`, `remote`, optional `default_ref`).
+### Local State (`~/.config/shepard/`)
+- `config.toml` — User/org configuration (`default_repo` for a central shared repository, plus configured `repos` with `alias`, `remote`, optional `default_ref`).
 - `lock.toml` — Installed package records (`name`, `installed_as`, `kind`, `repo_alias`, `repo_rel_path`, `commit_sha`, `files` with SHA-256 digests, and `key_bindings`).
-- `cache/repos/` (or OS cache dir) — Bare/cloned git repositories managed by `GitClient`.
+- `~/.cache/shepard/repos/` — Bare/cloned git repositories managed by `GitClient`.
 
 ---
 
@@ -75,5 +76,5 @@ The following design decisions are intentionally deferred to a `/grill-me` sessi
 3. **Versioning, pinning & updates**: Should org-shared packages track a branch, semver tags, or pinned commit SHAs by default? What rollback or backup mechanism should exist if an update breaks a user's setup?
 4. **Security & capability auditing UX**: Which static patterns trigger warnings vs hard confirmation prompts? Should orgs be able to configure trusted repo allowlists or non-interactive CI/MDM policies? How should non-JS helper scripts (`.sh`, `.py`, binaries) be handled?
 5. **`keys.json` merging & Herdr upgrade tradeoff**: Because any edit to `keys.json` opts out of Herdr's automatic default keymap updates, should Shepard prompt before touching `keys.json`, keep backups, or support `--no-keys` by default?
-6. **Enterprise rollout (~800 engineers)**: How should default company repos be bootstrapped on engineer laptops? How will `shepard` itself be distributed (Homebrew tap, `mise`, GitHub Releases) and configured for GHES or corporate proxies?
+6. **Enterprise rollout (~800 engineers)**: `default_repo` in `~/.config/shepard/config.toml` (managed via `shepard config`) now supports pointing at a central shared repository; how should it be bootstrapped on engineer laptops, and how will `shepard` itself be distributed (Homebrew tap, `mise`, GitHub Releases) and configured for GHES or corporate proxies?
 7. **Publishing & contribution workflow**: Should Shepard include commands like `pack`, `publish`, or `pr` (via `gh`) to scaffold `RECIPE.md` / `preview.png`, lint conventions, and open PRs to the shared org repository?
