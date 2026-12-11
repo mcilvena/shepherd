@@ -239,10 +239,13 @@ fn clean_update_advances_sha_files_and_lockfile() {
     assert_eq!(p["status"], Value::from("updated"));
     assert_eq!(p["old_commit_sha"], Value::from(old_sha.as_str()));
     assert_eq!(p["new_commit_sha"], Value::from(new_sha.as_str()));
-    assert_eq!(
-        p["files_updated"],
-        serde_json::json!(["mods/safe-panel/main.js"])
-    );
+    let updated_files: Vec<String> = p["files_updated"]
+        .as_array()
+        .expect("files_updated")
+        .iter()
+        .map(|v| v.as_str().expect("path").replace('\\', "/"))
+        .collect();
+    assert_eq!(updated_files, vec!["mods/safe-panel/main.js"]);
     assert!(p["snapshot"].is_string());
 
     assert!(env.read("mods/safe-panel/main.js").contains("v2"));
@@ -581,7 +584,10 @@ fn rollback_dry_run_no_backup_and_after_remove() {
         dry["restored_files"]
             .as_array()
             .expect("files")
-            .contains(&Value::from("mods/safe-panel/main.js"))
+            .iter()
+            .any(|v| v
+                .as_str()
+                .is_some_and(|s| s.replace('\\', "/") == "mods/safe-panel/main.js"))
     );
     assert!(env.read("mods/safe-panel/main.js").contains("v2"));
 

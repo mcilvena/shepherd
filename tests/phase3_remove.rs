@@ -400,7 +400,13 @@ fn remove_dry_run_reports_without_touching_disk() {
     assert_eq!(report["dry_run"], true);
     assert_eq!(report["snapshot_needed"], true);
     assert_eq!(report["keybindings"][0]["key"], "ctrl-k");
-    assert_eq!(report["target"]["files"][0], "mods/kb/main.js");
+    assert_eq!(
+        report["target"]["files"][0]
+            .as_str()
+            .expect("file path")
+            .replace('\\', "/"),
+        "mods/kb/main.js"
+    );
     assert!(env.exists("mods/kb/main.js"));
     assert_eq!(env.snapshot_count(), 0);
     assert_eq!(
