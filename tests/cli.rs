@@ -82,6 +82,130 @@ fn doctor_json_succeeds_with_isolated_dirs() {
 }
 
 #[test]
+fn browse_searches_the_cached_gallery_and_reports_json() {
+    let herdr_home = TempDir::new().expect("create temp herdr_home");
+    let config_dir = TempDir::new().expect("create temp config_dir");
+    let missing_sys = config_dir.path().join("missing-system.toml");
+
+    // A fresh cache file means no network is touched.
+    let cache = config_dir.path().join("cache");
+    std::fs::create_dir_all(&cache).expect("create cache dir");
+    std::fs::write(
+        cache.join("gallery.html"),
+        r#"<div class="card" data-type="mods" data-text="a git panel acme" data-stars="7" data-updated="2026-01-02T00:00:00Z" data-name="Git Panel" data-blurb="Shows git" data-owner="acme" data-gh="https://github.com/acme/tools/tree/main/git-panel" data-page="/mods/acme/git-panel/">
+<div class="card" data-type="layouts" data-text="a calm cockpit evil" data-stars="9" data-updated="2026-01-03T00:00:00Z" data-name="Cockpit" data-blurb="Calm" data-owner="evil" data-gh="https://github.com/evil/layouts/tree/main/cockpit" data-page="/layouts/evil/cockpit/">"#,
+    )
+    .expect("seed gallery cache");
+
+    let base = |cmd: &mut assert_cmd::Command| {
+        cmd.args([
+            "--herdr-home",
+            herdr_home.path().to_str().expect("utf8 path"),
+            "--config-dir",
+            config_dir.path().to_str().expect("utf8 path"),
+            "--system-config",
+            missing_sys.to_str().expect("utf8 path"),
+        ]);
+    };
+
+    let mut cmd = cargo_bin_cmd!("shepherd");
+    base(&mut cmd);
+    let out = cmd
+        .args(["--json", "browse", "git"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).expect("browse json");
+    assert_eq!(json["total_matches"], 1);
+    assert_eq!(json["results"][0]["name"], "Git Panel");
+    assert_eq!(json["results"][0]["spec"], "herdr.dev/mods/acme/git-panel");
+
+    // An organization allowlist hides entries from other owners.
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "version = 1\nallowed_orgs = [\"acme\"]\n",
+    )
+    .expect("write config");
+    let mut cmd = cargo_bin_cmd!("shepherd");
+    base(&mut cmd);
+    let out = cmd
+        .args(["--json", "browse"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).expect("browse json");
+    assert_eq!(json["hidden_by_policy"], 1);
+    assert_eq!(json["results"].as_array().expect("results").len(), 1);
+}
+
+/// The panel must never install on its own: `shepherd install` may only be started from the
+/// Install button's click handler.
+#[test]
+fn panel_only_installs_from_the_install_button() {
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("mods/shepherd-panel/main.js"),
+    )
+    .expect("read panel source");
+
+    // Exactly one call site passes "install" to shepherd.
+    assert_eq!(
+        src.matches("\"install\", \"--json\"").count(),
+        1,
+        "the panel must have a single `shepherd install` call"
+    );
+    // It lives in `install(cx)`, which is called from exactly one place: the button's on_click.
+    let calls: Vec<&str> = src
+        .lines()
+        .filter(|l| l.contains("this.install("))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "install() must have a single caller: {calls:?}"
+    );
+    assert!(
+        calls[0].contains("\"do-install\"") && calls[0].contains("this.install(cx)"),
+        "install() must only be reachable from the Install button: {}",
+        calls[0]
+    );
+    // No timers or key handlers may start it.
+    for banned in [
+        "on(\"submit\", (_e, cx) => this.install",
+        "timer.after(0",
+        "this.install(cx);\n    this.",
+    ] {
+        assert!(
+            !src.contains(banned),
+            "unexpected install trigger: {banned}"
+        );
+    }
+    // Install is pinned and never merges keybindings.
+    assert!(src.contains("\"--no-keys\", \"--ref\", sha"));
+
+    // Removal is just as explicit: one call, one caller, only the confirm button, never forced.
+    assert_eq!(src.matches("\"remove\", \"--json\"").count(), 1);
+    let removers: Vec<&str> = src.lines().filter(|l| l.contains("this.remove(")).collect();
+    assert_eq!(
+        removers.len(),
+        1,
+        "remove() must have a single caller: {removers:?}"
+    );
+    assert!(
+        removers[0].contains("this.remove(cx)") && src.contains("\"do-remove\""),
+        "remove() must only be reachable from the confirm button: {}",
+        removers[0]
+    );
+    assert!(
+        !src.contains("\"--force\""),
+        "the panel must never pass --force"
+    );
+}
+
+#[test]
 fn output_is_plain_when_piped_and_colored_only_when_forced() {
     let herdr_home = TempDir::new().expect("create temp herdr_home");
     let config_dir = TempDir::new().expect("create temp config_dir");

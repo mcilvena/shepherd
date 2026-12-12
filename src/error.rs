@@ -136,6 +136,10 @@ pub enum ShepherdError {
     #[error("installed package '{package}' is ambiguous; specify one of: {candidates}")]
     AmbiguousInstalledPackage { package: String, candidates: String },
 
+    /// The herdr.dev gallery could not be downloaded or understood.
+    #[error("{reason}")]
+    GalleryUnavailable { reason: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

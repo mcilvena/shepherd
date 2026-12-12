@@ -81,6 +81,23 @@ pub enum Commands {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Search the herdr.dev gallery for layouts and mods.
+    Browse {
+        /// Words to match against names, descriptions and authors.
+        query: Option<String>,
+        /// Show only layouts or only mods.
+        #[arg(long, value_enum)]
+        kind: Option<crate::commands::browse::BrowseKind>,
+        /// Result ordering.
+        #[arg(long, value_enum, default_value = "stars")]
+        sort: crate::commands::browse::BrowseSort,
+        /// Maximum number of results.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Re-download the gallery instead of using the one-hour cache.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Inspect a package's recipe, files, and capabilities before installing.
     Inspect {
         /// Package identifier (e.g. `name`, `alias/name`, or `owner/repo:name`).
