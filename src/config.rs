@@ -81,14 +81,72 @@ pub fn load(path: &Path) -> Result<Config> {
 /// - `allowed_orgs` and `allowed_repos`: if system defines a non-empty allowlist, system policy wins
 ///   and cannot be loosened by user config; otherwise user allowlist applies.
 /// - `repos`: system repos combined with user repos (matching `alias` is overridden by user).
+///
+/// The OS-default managed file (`/etc/shepherd/config.toml` and friends) is always applied when it
+/// exists, even if `--system-config` / `SHEPHERD_SYSTEM_CONFIG` point somewhere else, and it wins
+/// over that override. Otherwise a user could drop IT policy by passing an empty file. A managed
+/// file that exists but cannot be read or parsed is an error (fail closed), not silently ignored.
 pub fn load_effective(system_path: Option<&Path>, user_path: &Path) -> Result<Config> {
-    let system_cfg = match system_path {
-        Some(path) if path.exists() => load(path)?,
-        _ => Config::default(),
+    load_effective_with_managed(
+        Some(&crate::paths::default_system_config_path()),
+        system_path,
+        user_path,
+    )
+}
+
+/// Like [`load_effective`], with the always-enforced managed file given explicitly.
+pub fn load_effective_with_managed(
+    managed_path: Option<&Path>,
+    system_path: Option<&Path>,
+    user_path: &Path,
+) -> Result<Config> {
+    let load_if_exists = |path: Option<&Path>| -> Result<Config> {
+        match path {
+            Some(p) if p.exists() => load(p),
+            _ => Ok(Config::default()),
+        }
     };
+    let override_cfg = load_if_exists(system_path)?;
+    // Skip the managed layer when it is the same file (the normal, un-overridden case).
+    let managed_cfg = if managed_path == system_path {
+        Config::default()
+    } else {
+        load_if_exists(managed_path)?
+    };
+    let system_cfg = merge_managed(override_cfg, managed_cfg);
     let user_cfg = load(user_path)?;
 
     Ok(merge_configs(system_cfg, user_cfg))
+}
+
+/// Layer the always-enforced managed config over an overridden system config: managed values and
+/// non-empty allowlists win; repositories are combined (managed wins on alias).
+fn merge_managed(base: Config, managed: Config) -> Config {
+    let mut repos = base.repos;
+    for repo in managed.repos {
+        if let Some(existing) = repos.iter_mut().find(|r| r.alias == repo.alias) {
+            *existing = repo;
+        } else {
+            repos.push(repo);
+        }
+    }
+    Config {
+        version: base.version.max(managed.version),
+        default_repo: managed.default_repo.or(base.default_repo),
+        github_host: managed.github_host.or(base.github_host),
+        git_protocol: managed.git_protocol.or(base.git_protocol),
+        allowed_orgs: if managed.allowed_orgs.is_empty() {
+            base.allowed_orgs
+        } else {
+            managed.allowed_orgs
+        },
+        allowed_repos: if managed.allowed_repos.is_empty() {
+            base.allowed_repos
+        } else {
+            managed.allowed_repos
+        },
+        repos,
+    }
 }
 
 fn merge_configs(system: Config, user: Config) -> Config {
@@ -405,5 +463,40 @@ mod tests {
         assert_eq!(effective.repos[0].alias, "corp");
         assert_eq!(effective.repos[0].default_ref.as_deref(), Some("v2"));
         assert_eq!(effective.repos[1].alias, "team");
+    }
+    #[test]
+    fn managed_policy_cannot_be_dropped_by_overriding_system_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let managed = dir.path().join("managed.toml");
+        let empty = dir.path().join("empty.toml");
+        let user = dir.path().join("user.toml");
+        fs::write(&managed, "version = 1\nallowed_orgs = [\"acme\"]\n").unwrap();
+        fs::write(&empty, "version = 1\n").unwrap();
+        fs::write(&user, "version = 1\nallowed_orgs = [\"evil\"]\n").unwrap();
+
+        // Override points at an empty file and the user config tries to loosen: managed still wins.
+        let cfg = load_effective_with_managed(Some(&managed), Some(&empty), &user).unwrap();
+        assert_eq!(cfg.allowed_orgs, vec!["acme".to_string()]);
+
+        // Even an override that sets its own allowlist cannot replace the managed one.
+        let loose = dir.path().join("loose.toml");
+        fs::write(&loose, "version = 1\nallowed_orgs = [\"evil\"]\n").unwrap();
+        let cfg = load_effective_with_managed(Some(&managed), Some(&loose), &user).unwrap();
+        assert_eq!(cfg.allowed_orgs, vec!["acme".to_string()]);
+
+        // No managed file: the override behaves as before.
+        let missing = dir.path().join("missing.toml");
+        let cfg = load_effective_with_managed(Some(&missing), Some(&loose), &user).unwrap();
+        assert_eq!(cfg.allowed_orgs, vec!["evil".to_string()]);
+    }
+
+    #[test]
+    fn unparseable_managed_policy_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let managed = dir.path().join("managed.toml");
+        let user = dir.path().join("user.toml");
+        fs::write(&managed, "this is = not [valid toml").unwrap();
+        fs::write(&user, "version = 1\n").unwrap();
+        assert!(load_effective_with_managed(Some(&managed), None, &user).is_err());
     }
 }
