@@ -102,6 +102,14 @@ pub enum Commands {
     Inspect {
         /// Package identifier (e.g. `name`, `alias/name`, or `owner/repo:name`).
         package: String,
+        /// Also ask your local agent (the `explain_command` config) to explain the findings in
+        /// plain language. Opt-in: nothing is sent anywhere unless you pass this and have set it.
+        #[arg(long)]
+        explain: bool,
+        /// With --explain, also tell the agent your OS and which Herdr mods and layouts you have,
+        /// so its advice can relate to this machine.
+        #[arg(long, requires = "explain")]
+        explain_context: bool,
     },
     /// Install a layout or mod from a repository.
     Install {

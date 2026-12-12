@@ -1229,6 +1229,128 @@ fn inspect_resolves_default_repo_alias_and_ad_hoc_sources() {
 }
 
 #[test]
+fn inspect_reports_how_a_mod_opens() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("companion-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&src),
+            "--kind",
+            "mod",
+            "--name",
+            "companion",
+        ])
+        .assert()
+        .success();
+    write(
+        &src.join("mods").join("companion").join("mod.json"),
+        r#"{"place":"none","palette":[{"title":"Companion: Toggle","command":"companion.toggle"}]}"#,
+    );
+    commit_all(&src, "mod.json");
+
+    let report = env.json(&["inspect", path_arg(&src)]);
+    let launch = &report["launch"][0];
+    assert_eq!(launch["name"], Value::from("companion"));
+    assert_eq!(launch["place"], Value::from("none"));
+    assert_eq!(launch["overlay"], Value::from(false));
+    assert_eq!(launch["palette"][0], Value::from("Companion: Toggle"));
+
+    env.cmd()
+        .args(["inspect", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("How it opens")
+                .and(predicate::str::contains("needs a block in your layout")),
+        );
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_explain_is_opt_in_and_runs_the_users_command() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("exec-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&src),
+            "--kind",
+            "mod",
+            "--name",
+            "runner",
+        ])
+        .assert()
+        .success();
+    write(
+        &src.join("mods").join("runner").join("main.js"),
+        "import { exec } from \"herdr\";\nexport async function go(){ await exec(\"git\", [\"status\"]); }\n",
+    );
+    commit_all(&src, "exec");
+
+    // Without --explain nothing extra happens, even when a command is configured.
+    env.cmd()
+        .args(["config", "set", "explain_command", "cat"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Explanation").not());
+
+    // With --explain the prompt reaches the command (here `cat` echoes it back).
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("AI-generated")
+                .and(predicate::str::contains("BEGIN UNTRUSTED"))
+                .and(predicate::str::contains("exec(\"git\", [\"status\"])")),
+        )
+        .stderr(predicate::str::contains("Asking `cat`"));
+
+    // --json carries the text and marks it as generated; machine context is opt-in.
+    let report = env.json(&["inspect", "--explain", path_arg(&src)]);
+    assert_eq!(report["explanation"]["ai_generated"], Value::from(true));
+    let text = report["explanation"]["text"].as_str().unwrap();
+    assert!(!text.contains("This person's machine"));
+    let with_ctx = env.json(&["inspect", "--explain", "--explain-context", path_arg(&src)]);
+    assert!(
+        with_ctx["explanation"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("This person's machine")
+    );
+
+    // A failing agent never hides the audit.
+    env.cmd()
+        .args(["config", "set", "explain_command", "false"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("exec"))
+        .stderr(predicate::str::contains("could not explain"));
+
+    // Unset: a clear error, not a silent skip.
+    env.cmd()
+        .args(["config", "unset", "explain_command"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("explain_command"));
+}
+
+#[test]
 fn inspect_bare_name_reports_ambiguity_and_unsynced_repos() {
     let env = TestEnv::new();
     let team_src = env.root().join("team-src");

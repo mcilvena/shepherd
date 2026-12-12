@@ -96,7 +96,7 @@ shepherd install mcilvena/shepherd
 
 - **Installed:** your packages, local edits and available updates.
 - **Browse:** search the herdr.dev gallery (or paste a gallery link or `owner/repo`) and open any entry.
-- **Audit, then install:** the panel shows every capability the package uses and where, before anything is installed. The install is pinned to the exact commit you reviewed. Install is one click, and only that click installs anything.
+- **Audit, then install:** the panel shows every capability the package uses and where, before anything is installed. The install is pinned to the exact commit you reviewed. Install is one click, and only that click installs anything. It also says how the mod opens (docked, a palette popup, or a companion that needs a layout block) and, when it needs one, offers a prompt you can copy into your agent to add it to your layout.
 
 The panel runs the same `shepherd` commands you would, so your organization's allowlist applies. Entries your policy would refuse are hidden. Keybindings are never merged from the panel; update, rollback and remove stay in the terminal.
 
@@ -170,7 +170,7 @@ What it does not do: Shepherd can only control Shepherd. Users can still ask an 
 shepherd doctor                  Check environment, tools, config, and Herdr home
 shepherd list                    List installed and available layouts/mods
 shepherd browse [query]          Search the herdr.dev gallery
-shepherd inspect <package>       Show recipe, files, and capability audit
+shepherd inspect <package>       Show recipe, files, and capability audit (--explain: plain-language notes)
 shepherd install <package>       Install a layout or mod safely
 shepherd update [package|--all]  Update managed packages with drift checks and backups
 shepherd rollback <package>      Restore the previous backup snapshot
@@ -185,6 +185,19 @@ shepherd config path|init|show|get|set|unset
 ```
 
 Output is color-coded in a terminal (green for clean and success, yellow for updates and warnings, red for drift, errors and risky capabilities such as `exec`). Colors turn off automatically when piped or with `--json`, and respect `NO_COLOR`.
+
+### Plain-language explanations (opt-in)
+
+`shepherd inspect --explain <package>` asks a local agent you choose to explain what the findings mean in plain language. Shepherd never talks to a model itself and does nothing until you set a command:
+
+```sh
+shepherd config set explain_command 'claude -p --tools ""'          # prompt on stdin
+shepherd config set explain_command 'agy --sandbox --print={prompt}' # prompt in the argument
+```
+
+The command runs without a shell, in an empty temporary directory, with a time limit. Shepherd sends it the capability findings and the few lines of code around each one, wrapped so the agent is told to treat them as data. Add `--explain-context` to also share your OS and the names of your installed Herdr mods and layouts. Shepherd prints what it is about to send before it runs, and caches answers for identical prompts.
+
+Things to know: the package's code goes to whatever your agent talks to, and Shepherd cannot tell whether the repository is private, so use a local model if that matters. The answer is AI-written and shown separately from the scanner's findings, which stay authoritative; terminal control characters are stripped from it. Administrators can turn the feature off with `explain_allowed = false` in the managed config.
 
 Package identifiers: `name` (from `default_repo`), `alias/name`, `owner/repo:name`, a full Git URL, a `herdr.dev/{layouts,mods}/…` URL, or a GitHub folder link copied from your browser (`https://github.com/owner/repo/tree/main/path/to/package`). In a folder link the first segment after `tree/` is the ref, so for a branch name containing `/` use `--ref`, which also overrides the link's ref. Add `--json` to any command for machine-readable output.
 
