@@ -1,6 +1,7 @@
 pub mod config;
 pub mod diff;
 pub mod doctor;
+pub mod export;
 pub mod inspect;
 pub mod install;
 pub mod list;

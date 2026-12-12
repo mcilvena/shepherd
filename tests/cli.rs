@@ -82,26 +82,102 @@ fn doctor_json_succeeds_with_isolated_dirs() {
 }
 
 #[test]
-fn unimplemented_subcommand_reports_clear_error() {
+fn output_is_plain_when_piped_and_colored_only_when_forced() {
     let herdr_home = TempDir::new().expect("create temp herdr_home");
     let config_dir = TempDir::new().expect("create temp config_dir");
     let missing_sys = config_dir.path().join("missing-system.toml");
+    let args = [
+        "doctor",
+        "--herdr-home",
+        herdr_home.path().to_str().expect("utf8 path"),
+        "--config-dir",
+        config_dir.path().to_str().expect("utf8 path"),
+        "--system-config",
+        missing_sys.to_str().expect("utf8 path"),
+    ];
+
+    // Piped (as in tests and CI): no escape sequences.
+    cargo_bin_cmd!("shepherd")
+        .args(args)
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("NO_COLOR")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\u{1b}[").not());
+
+    // CLICOLOR_FORCE turns color on even when piped.
+    cargo_bin_cmd!("shepherd")
+        .args(args)
+        .env_remove("NO_COLOR")
+        .env("CLICOLOR_FORCE", "1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\u{1b}["));
+
+    // NO_COLOR wins over CLICOLOR_FORCE, and --json is never colored.
+    cargo_bin_cmd!("shepherd")
+        .args(args)
+        .env("CLICOLOR_FORCE", "1")
+        .env("NO_COLOR", "1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\u{1b}[").not());
+    cargo_bin_cmd!("shepherd")
+        .args(args)
+        .arg("--json")
+        .env("CLICOLOR_FORCE", "1")
+        .env_remove("NO_COLOR")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\u{1b}[").not());
+}
+
+#[test]
+fn export_writes_a_shareable_mod_folder_and_reports_missing_names() {
+    let herdr_home = TempDir::new().expect("create temp herdr_home");
+    let config_dir = TempDir::new().expect("create temp config_dir");
+    let dest = TempDir::new().expect("create temp dest");
+    let missing_sys = config_dir.path().join("missing-system.toml");
+    let mod_dir = herdr_home.path().join("mods/mine");
+    fs::create_dir_all(&mod_dir).expect("create mod dir");
+    fs::write(mod_dir.join("main.js"), "export default {};").expect("write main.js");
+    fs::write(mod_dir.join("jsconfig.json"), "{}").expect("write generated file");
+
+    let base = [
+        "--herdr-home",
+        herdr_home.path().to_str().expect("utf8 path"),
+        "--config-dir",
+        config_dir.path().to_str().expect("utf8 path"),
+        "--system-config",
+        missing_sys.to_str().expect("utf8 path"),
+    ];
 
     cargo_bin_cmd!("shepherd")
         .args([
             "export",
-            "foo",
-            "bar",
-            "--herdr-home",
-            herdr_home.path().to_str().expect("utf8 path"),
-            "--config-dir",
-            config_dir.path().to_str().expect("utf8 path"),
-            "--system-config",
-            missing_sys.to_str().expect("utf8 path"),
+            "mine",
+            dest.path().to_str().expect("utf8 path"),
+            "--skip-check",
         ])
+        .args(base)
+        .assert()
+        .success();
+    assert!(dest.path().join("mods/mine/main.js").is_file());
+    assert!(!dest.path().join("mods/mine/jsconfig.json").exists());
+
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "export",
+            "missing",
+            dest.path().to_str().expect("utf8 path"),
+            "--skip-check",
+        ])
+        .args(base)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("not yet implemented"));
+        .stderr(predicate::str::contains(
+            "no local layout or mod named 'missing'",
+        ));
 }
 
 #[test]

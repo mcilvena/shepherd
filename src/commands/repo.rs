@@ -1,3 +1,5 @@
+use crate::style;
+use anstream::println;
 use std::fs;
 use std::path::PathBuf;
 
@@ -88,8 +90,13 @@ pub fn run(paths: &AppPaths, action: RepoCommand, json_output: bool) -> Result<(
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
-                println!("Added repo '{}' ({})", out.alias, out.remote);
-                println!("  cache: {}", out.cache_path.display());
+                println!(
+                    "{} repo '{}' {}",
+                    style::green(style::bold("Added")),
+                    style::name(&out.alias),
+                    style::dim(format!("({})", out.remote))
+                );
+                println!("  {} {}", style::dim("cache:"), out.cache_path.display());
                 if let Some(ref r) = out.default_ref {
                     println!("  ref:   {r}");
                 }
@@ -122,8 +129,16 @@ pub fn run(paths: &AppPaths, action: RepoCommand, json_output: bool) -> Result<(
                         (_, false) => " not cached".to_string(),
                     };
                     println!(
-                        "{}{default_badge}\t{}{ref_info}{cache_info}",
-                        repo.alias, repo.remote
+                        "{}{}\t{}{}{}",
+                        style::name(&repo.alias),
+                        style::green(default_badge),
+                        repo.remote,
+                        style::dim(ref_info),
+                        if repo.cached {
+                            style::dim(cache_info)
+                        } else {
+                            style::yellow(cache_info)
+                        }
                     );
                 }
             }
@@ -133,7 +148,12 @@ pub fn run(paths: &AppPaths, action: RepoCommand, json_output: bool) -> Result<(
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
-                println!("Removed repo '{}' ({})", out.alias, out.remote);
+                println!(
+                    "{} repo '{}' {}",
+                    style::green(style::bold("Removed")),
+                    style::name(&out.alias),
+                    style::dim(format!("({})", out.remote))
+                );
                 if out.cache_removed {
                     println!("  removed cache: {}", out.cache_path.display());
                 }
@@ -148,13 +168,17 @@ pub fn run(paths: &AppPaths, action: RepoCommand, json_output: bool) -> Result<(
             } else {
                 for entry in &out.synced {
                     let status = if entry.cloned {
-                        "cloned"
+                        style::green("cloned")
                     } else if entry.updated {
-                        "updated"
+                        style::yellow("updated")
                     } else {
-                        "up to date"
+                        style::dim("up to date")
                     };
-                    println!("{}\t{status}\t{}", entry.alias, short_sha(&entry.head_sha));
+                    println!(
+                        "{}\t{status}\t{}",
+                        style::name(&entry.alias),
+                        style::dim(short_sha(&entry.head_sha))
+                    );
                 }
             }
         }

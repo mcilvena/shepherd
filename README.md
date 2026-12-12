@@ -1,73 +1,145 @@
-# shepherd
+<h1 align="center">shepherd</h1>
 
-[![CI](https://github.com/mcilvena/shepherd/actions/workflows/ci.yml/badge.svg)](https://github.com/mcilvena/shepherd/actions/workflows/ci.yml)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+<p align="center">
+  <strong>Install Herdr mods and layouts safely.</strong><br>
+  Audit what a mod can do before it lands on your machine, pin it, and roll it back if it breaks.
+</p>
 
-A Rust CLI tool for safely managing and sharing [Herdr](https://herdr.dev) (`herdr-app`) layouts and mods via GitHub repositories across an engineering organization.
+<p align="center">
+  <a href="https://github.com/mcilvena/shepherd/actions/workflows/ci.yml"><img src="https://github.com/mcilvena/shepherd/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
+</p>
 
-## Why Shepherd?
+Shepherd is a single-binary CLI for [Herdr](https://herdr.dev) (`herdr-app`). Point it at any layout or mod in the [herdr.dev gallery](https://herdr.dev/gallery/) or on GitHub and it shows you what the code can do (`exec`, `fetch`, filesystem access, `hc` calls) **before** anything is installed.
 
-Herdr stores its UI as files in `~/.config/herdr-app/` (`layouts/<name>.json`, `mods/<name>/`, `keys.json`), and hot-reloads changes live. Sharing those layouts and mods across ~800 engineers by hand is error-prone: name collisions, accidental overwrites of Herdr-shipped assets, unreviewed `exec` / `fetch` / `hc` calls in mods, and manual `keys.json` edits all create friction.
+```console
+$ shepherd inspect munza/herdr-mods:better-changes
+Package:  better-changes (mod)
+Repo:     munza/herdr-mods [ad-hoc] @ 35425e6
+Summary:  Better Changes — A Git panel that looks like part of Herdr: a right sidebar with Changes and Commits tabs…
+Validation:
+  no issues
+Capabilities: exec, filesystem
+  [exec] better-changes/mods/better-changes/git/repository.js:3: imports `exec` from "herdr"
+  [exec] better-changes/mods/better-changes/git/repository.js:63: invokes `exec()`
+  [filesystem] better-changes/mods/better-changes/views/diff.js:186: invokes `readTextFile()`
+  …
 
-Shepherd provides a single-binary CLI to add shared GitHub repositories, inspect packages before installing, install/update/remove them safely with drift detection and rollback snapshots, and validate them with `herdr-app check`.
+$ shepherd install munza/herdr-mods:better-changes
+```
 
-## Installation
-
-**macOS, Linux, & Windows (Git Bash / WSL):**
+## Install
 
 ```sh
+# macOS, Linux, Windows (Git Bash / WSL)
 curl -fsSL https://raw.githubusercontent.com/mcilvena/shepherd/main/install.sh | sh
 ```
 
-**Windows (PowerShell):**
-
 ```powershell
+# Windows (PowerShell)
 irm https://raw.githubusercontent.com/mcilvena/shepherd/main/install.ps1 | iex
 ```
 
-**From source (Cargo):**
-
 ```sh
+# From source
 cargo install --git https://github.com/mcilvena/shepherd
 ```
 
-Installer environment overrides: `SHEPHERD_VERSION` (default `latest`), `SHEPHERD_INSTALL_DIR` (default `~/.local/bin` on Unix/Git Bash, `%LOCALAPPDATA%\Programs\shepherd\bin` on PowerShell), and `SHEPHERD_REPO` (default `mcilvena/shepherd`).
+Installer overrides: `SHEPHERD_VERSION` (default `latest`), `SHEPHERD_INSTALL_DIR` (default `~/.local/bin`), `SHEPHERD_REPO`.
 
-## Design Highlights
+## Quick start
 
-- **Convention-only repositories**: Works directly with Herdr's native folder layout (`layouts/<name>.json`, `mods/<name>/`, optional `keys.json`, `RECIPE.md`, `preview.png`) — no Shepherd-specific manifest required.
-- **Hybrid GitHub access**: Uses the `git` CLI for cloning, caching, and pinning refs (inheriting engineers' existing SSH, SSO, and GHES credentials), with optional `gh` CLI integration for org discovery.
-- **Safety-first lifecycle**: Protects Herdr-shipped layouts and mods via `installed.json`, prevents silent overwrites, stages & validates mods with `herdr-app check` before copying, tracks files with SHA-256 checksums, snapshots backups before updates, and audits mod capabilities before install.
-- **Enterprise-ready config**: Supports `~/.config/shepherd/config.toml` layered over optional system-wide defaults (`/etc/shepherd/config.toml` on Linux, `/Library/Application Support/shepherd/config.toml` on macOS) for `default_repo`, `github_host`, `git_protocol`, `allowed_orgs`, and `allowed_repos`.
+Paste any herdr.dev gallery URL, or use `owner/repo`:
 
-## CLI Overview
+```sh
+shepherd inspect herdr.dev/layouts/herdrdev/pasture      # audit first
+shepherd install herdr.dev/layouts/herdrdev/pasture      # install, tracked in a lockfile
+shepherd install isaacin42/herdr-layouts:orrery          # one package from a collection repo
+shepherd status                                          # what's installed, what drifted
+shepherd update --all                                    # update, with backups
+shepherd rollback pasture                                # undo the last update
+shepherd remove pasture                                  # remove it cleanly
+```
+
+Gallery URLs work as written, including the `repo--package` form used for collection repos. They clone over HTTPS, so no GitHub SSH keys are needed.
+
+## Why not just ask your agent to install it?
+
+That is Herdr's built-in flow, and it is quick. Shepherd is for when you want more than a file copy:
+
+| | Ask your agent | **Shepherd** |
+|---|---|---|
+| Shows what a mod can do (`exec`, `fetch`, filesystem) before install | No | **Yes** |
+| Pins a package to a branch, tag or commit | Not by default | **Yes (`--ref`)** |
+| Tracks installs with checksums and detects local edits | No | **Yes (`status`, `diff`)** |
+| Backs up before updates, one-command rollback | No | **Yes** |
+| Refuses to overwrite Herdr-shipped layouts and mods | Up to the agent | **Always** |
+| Runs in CI and scripts | No | **Yes (`--json`, `validate`)** |
+
+If you would rather manage mods from inside Herdr, take a look at [herdr-pkg](https://github.com/manastalukdar/herdr-pkg), a mod that installs, updates and removes packages from a panel. Shepherd is the terminal and CI counterpart.
+
+## What it protects you from
+
+- **Surprise capabilities.** Static audit of every mod for `exec`, `fetch`, `hc` and filesystem use, with file and line numbers.
+- **Silent overwrites.** Name collisions are refused (use `--as <name>` to install under another name), and Herdr-shipped assets are never touched.
+- **Broken updates.** Mods are staged and checked with `herdr-app check` before being copied into place, and every update takes a snapshot you can `rollback` to.
+- **Keybinding surprises.** A package's `keys.json` is merged only after you confirm.
+- **Lost local edits.** SHA-256 tracking means `update` stops when you have changed an installed package, unless you pass `--force` (a backup is still saved).
+
+## See it inside Herdr
+
+This repository is also a Herdr mod. Install the read-only **Shepherd panel** and open it from the command palette (**Shepherd: installed packages**) to see installed packages, local edits and available updates without leaving Herdr:
+
+```sh
+shepherd install mcilvena/shepherd
+```
+
+## Share your own layout or mod
+
+```sh
+shepherd export my-layout ./my-layout-repo   # copies the layout and the mods it uses, minus Herdr-generated files
+shepherd validate ./my-layout-repo           # convention, JSON, hygiene and capability checks
+```
+
+Repositories follow Herdr's own folder layout (`layouts/<name>.json`, `mods/<name>/`, optional `keys.json`, `RECIPE.md`, `preview.png`). No Shepherd-specific manifest is needed, so everything you publish still works with Herdr's own install flow.
+
+`shepherd repo-init` scaffolds a new repository, and `shepherd validate` is built to run in CI on pull requests.
+
+## For teams
+
+Share a curated set of layouts and mods across an engineering organization:
+
+```sh
+shepherd config set default_repo acme/herdr-packages
+shepherd install dev-cockpit
+```
+
+- Layered config: `~/.config/shepherd/config.toml` over optional system-wide defaults (`/etc/shepherd/config.toml` on Linux, `/Library/Application Support/shepherd/config.toml` on macOS), so IT can ship defaults with MDM.
+- `allowed_orgs` and `allowed_repos` restrict where packages may come from.
+- GitHub Enterprise Server (`github_host`) and SSH or HTTPS (`git_protocol`) are supported, using your existing git credentials.
+
+## Commands
 
 ```text
 shepherd doctor                  Check environment, tools, config, and Herdr home
-shepherd config path             Show resolved path to ~/.config/shepherd/config.toml
-shepherd config init             Initialize config.toml (supports --default-repo)
-shepherd config show             Display effective configuration (--user for user-only)
-shepherd config get <key>        Read a config value (e.g. default_repo, github_host)
-shepherd config set <key> <val>  Set a config value (e.g. default_repo acme/herdr-packages)
-shepherd config unset <key>      Clear a config value
-shepherd repo-init [path]        Bootstrap a Herdr layout/mod repository (--kind collection|layout|mod)
-shepherd repo add <remote>       Register a shared GitHub/Git repository
-shepherd repo list               List configured repositories
-shepherd repo sync [alias]       Fetch latest commits for configured repos
-shepherd repo remove <alias>     Remove a configured repository
 shepherd list                    List installed and available layouts/mods
-shepherd inspect <package>       Inspect recipe, files, and capability audit
+shepherd inspect <package>       Show recipe, files, and capability audit
 shepherd install <package>       Install a layout or mod safely
-shepherd update [package|--all]  Update managed packages with drift checks & backups
-shepherd rollback <package>      Restore a package to its previous backup snapshot
-shepherd remove <package>        Safely remove a managed package
+shepherd update [package|--all]  Update managed packages with drift checks and backups
+shepherd rollback <package>      Restore the previous backup snapshot
+shepherd remove <package>        Remove a managed package
 shepherd status                  Show managed packages and local drift
-shepherd diff <package>          Show local modifications against lockfile state
-shepherd export <name> <dest>    Export a local Herdr layout/mod into a shareable folder
-shepherd validate [path]         Validate a layout/mod repo (for local & PR CI checks)
+shepherd diff <package>          Show local modifications against the lockfile
+shepherd export <name> <dest>    Export a local layout/mod into a shareable folder
+shepherd validate [path]         Validate a layout/mod repo (local and CI)
+shepherd repo-init [path]        Scaffold a layout/mod repository
+shepherd repo add|list|sync|remove   Manage shared repositories
+shepherd config path|init|show|get|set|unset
 ```
 
-> **Note:** Currently `shepherd doctor`, `shepherd config`, `shepherd repo-init`, `shepherd repo` (`add`/`list`/`remove`/`sync`), `shepherd list`, `shepherd inspect`, `shepherd install`, `shepherd update`, `shepherd rollback`, `shepherd remove`, `shepherd status`, `shepherd diff`, and `shepherd validate` are functional; `shepherd export` is wired in the CLI skeleton according to the phased roadmap in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Output is color-coded in a terminal (green for clean and success, yellow for updates and warnings, red for drift, errors and risky capabilities such as `exec`). Colors turn off automatically when piped or with `--json`, and respect `NO_COLOR`.
+
+Package identifiers: `name` (from `default_repo`), `alias/name`, `owner/repo:name`, a full Git URL, or a `herdr.dev/{layouts,mods}/…` URL. Add `--json` to any command for machine-readable output.
 
 ## Development
 
@@ -77,11 +149,11 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- doctor
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture, safety model, and phased roadmap.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the safety model and design notes.
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and see [SECURITY.md](SECURITY.md) for reporting security vulnerabilities privately.
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, and see [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
 
 ## License
 

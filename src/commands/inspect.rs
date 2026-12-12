@@ -1,6 +1,7 @@
 //! `shepherd inspect <package>`: resolve a package and report its files, layout mod
 //! references, validation issues, and static capability audit before installing.
 
+use anstream::println;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ use crate::git::GitClient;
 use crate::herdr::ShippedInventory;
 use crate::model::{CapabilityFinding, CapabilityKind, DiscoveredPackage, PackageKind};
 use crate::paths::AppPaths;
+use crate::style;
 
 /// Where a mod referenced by a layout comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -243,92 +245,116 @@ fn print_human(report: &InspectReport) {
         RepoSourceKind::Configured => "configured",
         RepoSourceKind::AdHoc => "ad-hoc",
     };
-    println!("Package:  {} ({})", report.name, report.kind);
+    println!(
+        "{}  {} {}",
+        style::dim("Package:"),
+        style::name(&report.name),
+        style::magenta(format!("({})", report.kind))
+    );
     match &report.commit_sha {
         Some(sha) => println!(
-            "Repo:     {} [{source_note}] @ {}",
-            report.repo,
-            short_sha(sha)
+            "{}     {} [{source_note}] @ {}",
+            style::dim("Repo:"),
+            style::cyan(&report.repo),
+            style::dim(short_sha(sha))
         ),
-        None => println!("Repo:     {} [{source_note}]", report.repo),
+        None => println!(
+            "{}     {} [{source_note}]",
+            style::dim("Repo:"),
+            style::cyan(&report.repo)
+        ),
     }
-    println!("Path:     {}", report.repo_rel_path.display());
+    println!(
+        "{}     {}",
+        style::dim("Path:"),
+        report.repo_rel_path.display()
+    );
     if let Some(summary) = &report.recipe_summary {
-        println!("Summary:  {summary}");
+        println!("{}  {summary}", style::dim("Summary:"));
     }
 
-    println!("Files:");
+    println!("{}", style::bold("Files:"));
     if let Some(f) = &report.layout_file {
-        println!("  layout:  {}", f.display());
+        println!("  {}  {}", style::dim("layout: "), f.display());
     }
     for dir in &report.mod_dirs {
-        println!("  mod:     {}", dir.display());
+        println!("  {}  {}", style::dim("mod:    "), dir.display());
     }
     if let Some(f) = &report.keys_file {
-        println!("  keys:    {}", f.display());
+        println!("  {}  {}", style::dim("keys:   "), f.display());
     }
     if let Some(f) = &report.recipe_file {
-        println!("  recipe:  {}", f.display());
+        println!("  {}  {}", style::dim("recipe: "), f.display());
     }
     if let Some(f) = &report.preview_file {
-        println!("  preview: {}", f.display());
+        println!("  {} {}", style::dim("preview:"), f.display());
     }
 
     if report.layout_file.is_some() {
-        println!("Layout mod references:");
+        println!("{}", style::bold("Layout mod references:"));
         if report.layout_mod_refs.is_empty() {
-            println!("  (none)");
+            println!("  {}", style::dim("(none)"));
         }
         for r in &report.layout_mod_refs {
             let detail = match (r.source, &r.provided_by) {
-                (ModRefSource::Bundled, _) => "bundled with this package".to_string(),
-                (ModRefSource::Shipped, _) => "shipped with Herdr".to_string(),
+                (ModRefSource::Bundled, _) => style::green("bundled with this package"),
+                (ModRefSource::Shipped, _) => style::dim("shipped with Herdr"),
                 (ModRefSource::Sibling, Some(p)) => {
-                    format!("dependency from sibling package '{p}'")
+                    style::yellow(format!("dependency from sibling package '{p}'"))
                 }
-                (ModRefSource::Sibling, None) => "dependency from sibling package".to_string(),
-                (ModRefSource::External, _) => {
-                    "EXTERNAL: not bundled, not shipped, and not found in this repository"
-                        .to_string()
-                }
+                (ModRefSource::Sibling, None) => style::yellow("dependency from sibling package"),
+                (ModRefSource::External, _) => style::red_bold(
+                    "EXTERNAL: not bundled, not shipped, and not found in this repository",
+                ),
             };
-            println!("  {}: {detail}", r.name);
+            println!("  {}: {detail}", style::cyan(&r.name));
         }
     }
 
-    println!("Validation:");
+    println!("{}", style::bold("Validation:"));
     if report.issues.is_empty() {
-        println!("  no issues");
+        println!("  {}", style::green("no issues"));
     }
     for issue in &report.issues {
         let label = match issue.severity {
-            IssueSeverity::Error => "ERROR",
-            IssueSeverity::Warning => "warning",
+            IssueSeverity::Error => style::red_bold("ERROR"),
+            IssueSeverity::Warning => style::yellow("warning"),
         };
         println!("  {label}: {}: {}", issue.path.display(), issue.message);
     }
     if report.error_count > 0 {
         println!(
-            "  !! {} error(s) found; this package must not be installed until they are fixed.",
-            report.error_count
+            "  {}",
+            style::red_bold(format!(
+                "!! {} error(s) found; this package must not be installed until they are fixed.",
+                report.error_count
+            ))
         );
     }
 
     if report.capabilities.is_empty() {
-        println!("Capabilities: none detected");
+        println!(
+            "{} {}",
+            style::bold("Capabilities:"),
+            style::green("none detected")
+        );
     } else {
-        let labels: Vec<&str> = report
-            .capabilities
-            .iter()
-            .map(|k| capability_label(*k))
-            .collect();
-        println!("Capabilities: {}", labels.join(", "));
+        println!(
+            "{} {}",
+            style::bold("Capabilities:"),
+            style::capabilities(report.capabilities.iter().copied())
+        );
         for f in &report.findings {
             let location = match f.line {
                 Some(line) => format!("{}:{line}", f.file.display()),
                 None => f.file.display().to_string(),
             };
-            println!("  [{}] {location}: {}", capability_label(f.kind), f.detail);
+            println!(
+                "  [{}] {}: {}",
+                style::capability(f.kind),
+                style::dim(location),
+                f.detail
+            );
         }
     }
 }

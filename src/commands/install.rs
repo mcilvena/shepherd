@@ -1,5 +1,7 @@
 //! `shepherd install <package>`: safe, audited, staged installation of Herdr layouts and mods.
 
+use crate::style;
+use anstream::{eprint, eprintln, println};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, IsTerminal, Write};
@@ -667,9 +669,10 @@ fn confirm_capabilities(
         .collect();
 
     eprintln!(
-        "Warning: '{}' uses privileged capabilities ({}):",
-        spec,
-        caps.join(", ")
+        "{} '{}' uses privileged capabilities ({}):",
+        style::yellow(style::bold("Warning:")),
+        style::name(spec),
+        style::capabilities(audit::unique_capabilities(findings))
     );
     for finding in findings {
         let location = match finding.line {
@@ -677,8 +680,9 @@ fn confirm_capabilities(
             None => finding.file.display().to_string(),
         };
         eprintln!(
-            "  [{}] {location}: {}",
-            capability_label(finding.kind),
+            "  [{}] {}: {}",
+            style::capability(finding.kind),
+            style::dim(location),
             finding.detail
         );
     }
@@ -693,7 +697,10 @@ fn confirm_capabilities(
         });
     }
 
-    if prompt_yes_no("Continue installing with these capabilities? [y/N]: ")? {
+    if prompt_yes_no(&format!(
+        "{} ",
+        style::bold("Continue installing with these capabilities? [y/N]:")
+    ))? {
         Ok(())
     } else {
         Err(ShepherdError::Cancelled {
@@ -715,14 +722,21 @@ fn confirm_keys_merge(
     );
     for binding in additions {
         eprintln!(
-            "  + [{}] {} -> {}",
-            binding.section, binding.key, binding.action
+            "  {} [{}] {} -> {}",
+            style::green("+"),
+            binding.section,
+            binding.key,
+            binding.action
         );
     }
     for conflict in conflicts {
         eprintln!(
-            "  ! conflict in [{}] {} (keeping existing '{}', skipping package '{}')",
-            conflict.section, conflict.key, conflict.existing_action, conflict.package_action
+            "  {} [{}] {} (keeping existing '{}', skipping package '{}')",
+            style::yellow("! conflict in"),
+            conflict.section,
+            conflict.key,
+            conflict.existing_action,
+            conflict.package_action
         );
     }
     if !herdr_keys_path.exists() {
@@ -743,7 +757,10 @@ fn confirm_keys_merge(
         });
     }
 
-    if prompt_yes_no("Merge these keybindings into keys.json? [y/N]: ")? {
+    if prompt_yes_no(&format!(
+        "{} ",
+        style::bold("Merge these keybindings into keys.json? [y/N]:")
+    ))? {
         Ok(())
     } else {
         Err(ShepherdError::Cancelled {
@@ -885,29 +902,38 @@ fn print_human(report: &InstallReport) {
         String::new()
     };
     println!(
-        "{verb} {} '{}'{} (from {}/{} @ {})",
-        p.kind,
-        p.name,
+        "{} {} '{}'{} {}",
+        if report.dry_run {
+            style::yellow(style::bold(verb))
+        } else {
+            style::green(style::bold(verb))
+        },
+        style::magenta(p.kind),
+        style::name(&p.name),
         rename_note,
-        p.repo_alias,
-        p.repo_rel_path.display(),
-        short_sha(&p.commit_sha)
+        style::dim(format!(
+            "(from {}/{} @ {})",
+            p.repo_alias,
+            p.repo_rel_path.display(),
+            short_sha(&p.commit_sha)
+        ))
     );
     if let Some(tracked) = &p.tracked_ref {
-        println!("  ref:          {tracked}");
+        println!("  {}          {tracked}", style::dim("ref:"));
     }
-    println!("  files:        {}", p.files.len());
+    println!("  {}        {}", style::dim("files:"), p.files.len());
     for f in &p.files {
-        println!("    {}", f.display());
+        println!("    {}", style::dim(f.display()));
     }
 
     if !report.dependencies_installed.is_empty() {
         println!("  dependencies installed:");
         for dep in &report.dependencies_installed {
             println!(
-                "    + {} [{}] ({} file(s))",
-                dep.installed_as,
-                dep.kind,
+                "    {} {} {} ({} file(s))",
+                style::green("+"),
+                style::name(&dep.installed_as),
+                style::magenta(format!("[{}]", dep.kind)),
                 dep.files.len()
             );
         }
@@ -928,39 +954,54 @@ fn print_human(report: &InstallReport) {
         } else {
             "merged"
         };
-        println!("  keys.json:    {key_verb} {merged_keys} binding(s)");
+        println!(
+            "  {}    {key_verb} {merged_keys} binding(s)",
+            style::dim("keys.json:")
+        );
     } else if report.keys_skipped {
         println!("  keys.json:    skipped (--no-keys)");
     }
     for conflict in &report.key_conflicts {
         println!(
-            "  key conflict: [{}] {} (kept existing '{}', skipped '{}')",
-            conflict.section, conflict.key, conflict.existing_action, conflict.package_action
+            "  {} [{}] {} (kept existing '{}', skipped '{}')",
+            style::yellow("key conflict:"),
+            conflict.section,
+            conflict.key,
+            conflict.existing_action,
+            conflict.package_action
         );
     }
 
     if !report.findings.is_empty() {
-        let caps: Vec<&str> = audit::unique_capabilities(&report.findings)
-            .into_iter()
-            .map(capability_label)
-            .collect();
-        println!("  capabilities: {}", caps.join(", "));
+        println!(
+            "  {} {}",
+            style::dim("capabilities:"),
+            style::capabilities(audit::unique_capabilities(&report.findings))
+        );
     }
 
     if report.check_skipped {
-        println!("  herdr-app:    check skipped (--skip-check)");
+        println!(
+            "  {}    {}",
+            style::dim("herdr-app:"),
+            style::yellow("check skipped (--skip-check)")
+        );
     }
 
     for warning in &report.warnings {
-        println!("  {warning}");
+        println!("  {}", style::yellow(warning));
     }
 
     if p.kind == PackageKind::Layout {
         if report.activated {
-            println!("Activated layout '{}' in Herdr.", p.installed_as);
+            println!(
+                "{}",
+                style::green(format!("Activated layout '{}' in Herdr.", p.installed_as))
+            );
         } else if !report.dry_run {
             println!(
-                "Hint: activate this layout with `herdr-app do layout.switch --name {}`",
+                "{} activate this layout with `herdr-app do layout.switch --name {}`",
+                style::dim("Hint:"),
                 p.installed_as
             );
         }

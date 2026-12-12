@@ -7,6 +7,7 @@ pub mod config;
 pub mod discovery;
 pub mod drift;
 pub mod error;
+pub mod gallery;
 pub mod git;
 pub mod herdr;
 pub mod keys;
@@ -15,9 +16,10 @@ pub mod model;
 pub mod paths;
 pub mod rewrite;
 pub mod staging;
+pub mod style;
 
 use cli::{Cli, Commands};
-use error::{Result, ShepherdError};
+use error::Result;
 use paths::AppPaths;
 
 /// Execute a parsed CLI invocation.
@@ -114,7 +116,12 @@ pub fn run(cli: Cli) -> Result<()> {
         ),
         Commands::Status => commands::status::run(&paths, cli.json),
         Commands::Diff { package } => commands::diff::run(&paths, &package, cli.json),
-        Commands::Export { .. } => Err(ShepherdError::NotImplemented { command: "export" }),
+        Commands::Export {
+            name,
+            dest,
+            skip_check,
+            force,
+        } => commands::export::run(&paths, &name, &dest, skip_check, force, cli.json),
         Commands::Validate { path, skip_check } => {
             commands::validate::run(&path, skip_check, cli.json)
         }

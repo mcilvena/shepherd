@@ -1,5 +1,6 @@
 //! `shepherd status`: inspect installed packages for local drift and upstream updates.
 
+use anstream::println;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,6 +14,7 @@ use crate::git::GitClient;
 use crate::lockfile;
 use crate::model::{Config, InstalledRecord, PackageKind};
 use crate::paths::AppPaths;
+use crate::style;
 
 /// Read-only upstream comparison status against the local repository cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -235,12 +237,23 @@ fn print_human(report: &StatusReport) {
         return;
     }
 
+    let drifted = format!("{} drifted", report.drifted_packages);
+    let updates = format!("{} update(s) available", report.updates_available);
     println!(
-        "Installed packages: {} ({} clean, {} drifted, {} update(s) available)",
+        "{} {} ({}, {}, {})",
+        style::bold("Installed packages:"),
         report.total_packages,
-        report.clean_packages,
-        report.drifted_packages,
-        report.updates_available
+        style::green(format!("{} clean", report.clean_packages)),
+        if report.drifted_packages > 0 {
+            style::red(drifted)
+        } else {
+            style::dim(drifted)
+        },
+        if report.updates_available > 0 {
+            style::yellow(updates)
+        } else {
+            style::dim(updates)
+        },
     );
 
     for pkg in &report.packages {
@@ -271,30 +284,42 @@ fn print_human(report: &StatusReport) {
                     .as_deref()
                     .map(short_sha)
                     .unwrap_or("unknown");
-                format!("update available -> {target}")
+                style::yellow(format!("update available -> {target}"))
             }
-            other => other.to_string(),
+            UpstreamStatus::UpToDate => style::green(UpstreamStatus::UpToDate.to_string()),
+            other => style::dim(other.to_string()),
         };
 
         let drift_summary = if pkg.clean {
-            "clean".to_string()
+            style::green("clean")
         } else {
-            format!(
+            style::red(format!(
                 "drifted ({} modified, {} missing, {} untracked)",
                 pkg.modified_count, pkg.missing_count, pkg.untracked_count
-            )
+            ))
         };
 
         println!(
-            "  {display_name} [{}] {}@{}{} | {role} | {upstream} | {drift_summary}",
-            pkg.kind,
-            pkg.repo_alias,
-            short_sha(&pkg.commit_sha),
-            ref_suffix,
+            "  {} {} {} | {} | {upstream} | {drift_summary}",
+            style::name(&display_name),
+            style::magenta(format!("[{}]", pkg.kind)),
+            style::dim(format!(
+                "{}@{}{}",
+                pkg.repo_alias,
+                short_sha(&pkg.commit_sha),
+                ref_suffix
+            )),
+            style::dim(&role),
         );
 
         for file in &pkg.drifted_files {
-            println!("    {}: {}", file.kind, file.relative_path.display());
+            let kind = file.kind.to_string();
+            let kind = match file.kind {
+                DriftKind::Modified => style::yellow(kind),
+                DriftKind::Missing => style::red(kind),
+                _ => style::dim(kind),
+            };
+            println!("    {kind}: {}", file.relative_path.display());
         }
     }
 }

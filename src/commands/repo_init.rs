@@ -1,3 +1,5 @@
+use crate::style;
+use anstream::println;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -80,8 +82,10 @@ pub fn run(
             RepoInitKind::Mod => "mod",
         };
         println!(
-            "Initialized Herdr {kind_label} repo '{resolved_name}' at {}",
-            path.display()
+            "{} Herdr {kind_label} repo '{}' at {}",
+            style::green(style::bold("Initialized")),
+            style::name(&resolved_name),
+            style::cyan(path.display())
         );
         println!(
             "  git init: {}",
@@ -91,9 +95,9 @@ pub fn run(
                 "skipped"
             }
         );
-        println!("  files:");
+        println!("  {}", style::dim("files:"));
         for file in &created_files {
-            println!("    {file}");
+            println!("    {} {file}", style::green("+"));
         }
     }
 

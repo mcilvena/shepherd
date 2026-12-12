@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::style;
+use anstream::println;
 use serde::Serialize;
 
 use crate::config;
@@ -75,14 +77,14 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
     if json_output {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("shepherd doctor");
+        println!("{}", style::bold("shepherd doctor"));
         println!(
             "  herdr home:     {} ({})",
             report.paths.herdr_home.display(),
             if report.herdr_home_exists {
-                "found"
+                style::green("found")
             } else {
-                "missing"
+                style::red("missing")
             }
         );
         match (report.shipped_layouts, report.shipped_mods) {
@@ -139,8 +141,11 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
 
 fn print_tool(label: &str, status: &ToolStatus) {
     match (&status.available, &status.version) {
-        (true, Some(ver)) => println!("  {label:<15} {ver}"),
-        (true, None) => println!("  {label:<15} available"),
-        (false, _) => println!("  {label:<15} not found"),
+        (true, Some(ver)) => println!("  {label:<15} {}", style::green(ver)),
+        (true, None) => println!("  {label:<15} {}", style::green("available")),
+        (false, _) if label.contains("required") => {
+            println!("  {label:<15} {}", style::red_bold("not found"))
+        }
+        (false, _) => println!("  {label:<15} {}", style::yellow("not found")),
     }
 }

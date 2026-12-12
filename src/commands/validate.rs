@@ -1,6 +1,8 @@
 //! `shepherd validate [path]`: convention, JSON, hygiene, capability, and `herdr-app check`
 //! validation of a layout/mod repository for local and PR CI use.
 
+use crate::style;
+use anstream::println;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,7 +10,6 @@ use std::process::Command;
 use serde::Serialize;
 
 use crate::audit;
-use crate::commands::inspect::capability_label;
 use crate::commands::scratch::{ScratchDir, copy_dir_recursive};
 use crate::discovery::{self, IssueSeverity, RepoLayoutKind, ValidationIssue};
 use crate::error::{Result, ShepherdError};
@@ -202,26 +203,26 @@ fn run_herdr_check(
 
 fn print_human(report: &ValidateReport) {
     println!(
-        "Validating {} ({}, {} package(s))",
-        report.path.display(),
-        report.layout_kind,
-        report.packages.len()
+        "{} {} {}",
+        style::bold("Validating"),
+        style::cyan(report.path.display()),
+        style::dim(format!(
+            "({}, {} package(s))",
+            report.layout_kind,
+            report.packages.len()
+        ))
     );
 
     for pkg in &report.packages {
         let caps = if pkg.capabilities.is_empty() {
-            "none".to_string()
+            style::green("none")
         } else {
-            pkg.capabilities
-                .iter()
-                .map(|k| capability_label(*k))
-                .collect::<Vec<_>>()
-                .join(", ")
+            style::capabilities(pkg.capabilities.iter().copied())
         };
         println!(
-            "  {} [{}] at {}  capabilities: {caps}",
-            pkg.name,
-            pkg.kind,
+            "  {} {} at {}  capabilities: {caps}",
+            style::name(&pkg.name),
+            style::magenta(format!("[{}]", pkg.kind)),
             pkg.repo_rel_path.display()
         );
         for f in &pkg.findings {
@@ -230,37 +231,50 @@ fn print_human(report: &ValidateReport) {
                 None => f.file.display().to_string(),
             };
             println!(
-                "      [{}] {location}: {}",
-                capability_label(f.kind),
+                "      [{}] {}: {}",
+                style::capability(f.kind),
+                style::dim(location),
                 f.detail
             );
         }
     }
 
     if report.check_skipped {
-        println!("herdr-app check: skipped (--skip-check)");
+        println!(
+            "herdr-app check: {}",
+            style::yellow("skipped (--skip-check)")
+        );
     } else if !report.checks.is_empty() {
-        println!("herdr-app check:");
+        println!("{}", style::bold("herdr-app check:"));
         for check in &report.checks {
-            let status = if check.passed { "pass" } else { "FAIL" };
+            let status = if check.passed {
+                style::green("pass")
+            } else {
+                style::red_bold("FAIL")
+            };
             println!("  {status}  {}", check.mod_dir.display());
         }
     }
 
     if !report.issues.is_empty() {
-        println!("Issues:");
+        println!("{}", style::bold("Issues:"));
         for issue in &report.issues {
             let label = match issue.severity {
-                IssueSeverity::Error => "ERROR",
-                IssueSeverity::Warning => "warning",
+                IssueSeverity::Error => style::red_bold("ERROR"),
+                IssueSeverity::Warning => style::yellow("warning"),
             };
             println!("  {label}: {}: {}", issue.path.display(), issue.message);
         }
     }
 
     println!(
-        "Result: {} ({} error(s), {} warning(s))",
-        if report.passed { "passed" } else { "FAILED" },
+        "{} {} ({} error(s), {} warning(s))",
+        style::bold("Result:"),
+        if report.passed {
+            style::green(style::bold("passed"))
+        } else {
+            style::red_bold("FAILED")
+        },
         report.error_count,
         report.warning_count
     );

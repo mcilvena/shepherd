@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <rect width="1280" height="640" fill="#1e1e2e"/>
+  <g transform="translate(120 170) scale(2.4)">
+    <path d="M78 104V50c0-14-9-22-20-22s-18 8-18 18" fill="none" stroke="#f9e2af" stroke-width="10" stroke-linecap="round"/>
+    <circle cx="94" cy="92" r="9" fill="#a6e3a1"/>
+  </g>
+  <text x="470" y="270" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="112" font-weight="700" fill="#cdd6f4">shepherd</text>
+  <text x="472" y="350" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="40" fill="#bac2de">Install Herdr mods and layouts safely.</text>
+  <text x="472" y="410" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="40" fill="#bac2de">Audit first. Lock. Roll back.</text>
+  <text x="472" y="520" font-family="DejaVu Sans Mono, monospace" font-size="30" fill="#a6e3a1">$ shepherd install herdr.dev/mods/…</text>
+</svg>

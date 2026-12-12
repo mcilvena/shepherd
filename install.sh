@@ -71,9 +71,6 @@ detect_target() {
             target="${arch}-unknown-linux-gnu"
             ext="tar.gz"
             bin_name="shepherd"
-            if [ "$arch" = "aarch64" ]; then
-                err "prebuilt binaries for aarch64 Linux are not published yet; install with: cargo install --git https://github.com/${REPO}"
-            fi
             ;;
         Darwin)
             target="${arch}-apple-darwin"

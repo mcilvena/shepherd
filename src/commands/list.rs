@@ -1,5 +1,7 @@
 //! `shepherd list`: installed (lockfile) and available (configured repo cache) packages.
 
+use crate::style;
+use anstream::println;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -229,9 +231,9 @@ fn print_human(out: &ListOutput) {
     let mut printed_section = false;
 
     if let Some(installed) = &out.installed {
-        println!("Installed:");
+        println!("{}", style::bold("Installed:"));
         if installed.is_empty() {
-            println!("  (none)");
+            println!("  {}", style::dim("(none)"));
         }
         for rec in installed {
             let alias_note = if rec.installed_as != rec.name {
@@ -241,12 +243,16 @@ fn print_human(out: &ListOutput) {
             };
             let dep_note = if rec.explicit { "" } else { " (dependency)" };
             println!(
-                "  {}{alias_note} [{}]  {}:{} @ {}{dep_note}",
-                rec.name,
-                rec.kind,
-                rec.repo_alias,
-                rec.repo_rel_path.display(),
-                short_sha(&rec.commit_sha)
+                "  {}{alias_note} {}  {} @ {}{}",
+                style::name(&rec.name),
+                style::magenta(format!("[{}]", rec.kind)),
+                style::dim(format!(
+                    "{}:{}",
+                    rec.repo_alias,
+                    rec.repo_rel_path.display()
+                )),
+                style::dim(short_sha(&rec.commit_sha)),
+                style::yellow(dep_note)
             );
         }
         printed_section = true;
@@ -256,18 +262,26 @@ fn print_human(out: &ListOutput) {
         if printed_section {
             println!();
         }
-        println!("Available:");
+        println!("{}", style::bold("Available:"));
         if repos.is_empty() {
             println!("  No repositories configured. Run 'shepherd repo add <remote>' to add one.");
         }
         for pkg in available {
-            let mut line = format!("  {}/{} [{}]", pkg.repo_alias, pkg.name, pkg.kind);
+            let mut line = format!(
+                "  {}/{} {}",
+                style::dim(&pkg.repo_alias),
+                style::name(&pkg.name),
+                style::magenta(format!("[{}]", pkg.kind))
+            );
             if pkg.error_count > 0 {
-                line.push_str(&format!(" (INVALID: {} error(s))", pkg.error_count));
+                line.push_str(&format!(
+                    " {}",
+                    style::red_bold(format!("(INVALID: {} error(s))", pkg.error_count))
+                ));
             }
             if let Some(summary) = &pkg.summary {
                 line.push_str("  ");
-                line.push_str(summary);
+                line.push_str(&style::dim(summary));
             }
             println!("{line}");
         }

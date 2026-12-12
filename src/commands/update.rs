@@ -1,5 +1,7 @@
 //! `shepherd update [package] [--all]`: safe, audited, snapshot-protected package updates.
 
+use crate::style;
+use anstream::{eprint, eprintln, println};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, IsTerminal, Write};
@@ -1030,7 +1032,8 @@ fn rollback_failed_update(
         ctx.shipped,
     ) {
         eprintln!(
-            "warning: automatic rollback from snapshot {} failed: {err}",
+            "{} automatic rollback from snapshot {} failed: {err}",
+            style::yellow("warning:"),
             snapshot.dir.display()
         );
     }
@@ -1075,8 +1078,10 @@ fn confirm_capabilities(
         .map(capability_label)
         .collect();
     eprintln!(
-        "Warning: updating '{name}' introduces new privileged capabilities ({}):",
-        caps.join(", ")
+        "{} updating '{}' introduces new privileged capabilities ({}):",
+        style::yellow(style::bold("Warning:")),
+        style::name(name),
+        style::capabilities(audit::unique_capabilities(findings))
     );
     for finding in findings {
         let location = match finding.line {
@@ -1084,8 +1089,9 @@ fn confirm_capabilities(
             None => finding.file.display().to_string(),
         };
         eprintln!(
-            "  [{}] {location}: {}",
-            capability_label(finding.kind),
+            "  [{}] {}: {}",
+            style::capability(finding.kind),
+            style::dim(location),
             finding.detail
         );
     }
@@ -1098,7 +1104,10 @@ fn confirm_capabilities(
             ),
         });
     }
-    if prompt_yes_no("Continue updating with these new capabilities? [y/N]: ")? {
+    if prompt_yes_no(&format!(
+        "{} ",
+        style::bold("Continue updating with these new capabilities? [y/N]:")
+    ))? {
         Ok(())
     } else {
         Err(ShepherdError::Cancelled {
@@ -1118,7 +1127,13 @@ fn confirm_keys_merge(
         keys_path.display()
     );
     for b in additions {
-        eprintln!("  + [{}] {} -> {}", b.section, b.key, b.action);
+        eprintln!(
+            "  {} [{}] {} -> {}",
+            style::green("+"),
+            b.section,
+            b.key,
+            b.action
+        );
     }
     if json_output || !io::stdin().is_terminal() {
         return Err(ShepherdError::ConfirmationRequired {
@@ -1129,7 +1144,10 @@ fn confirm_keys_merge(
             ),
         });
     }
-    if prompt_yes_no("Merge these keybindings into keys.json? [y/N]: ")? {
+    if prompt_yes_no(&format!(
+        "{} ",
+        style::bold("Merge these keybindings into keys.json? [y/N]:")
+    ))? {
         Ok(())
     } else {
         Err(ShepherdError::Cancelled {
@@ -1151,7 +1169,7 @@ fn prompt_yes_no(prompt: &str) -> Result<bool> {
 
 fn print_human(report: &UpdateReport) {
     if report.packages.is_empty() {
-        println!("No packages installed.");
+        println!("{}", style::dim("No packages installed."));
         return;
     }
     for p in &report.packages {
@@ -1162,11 +1180,13 @@ fn print_human(report: &UpdateReport) {
         };
         match p.status {
             UpdateStatus::UpToDate => println!(
-                "{} '{}'{} is up to date ({})",
+                "{} {} '{}'{} is {} {}",
+                style::green("✓"),
                 p.kind,
-                p.name,
+                style::name(&p.name),
                 rename,
-                short_sha(&p.new_commit_sha)
+                style::green("up to date"),
+                style::dim(format!("({})", short_sha(&p.new_commit_sha)))
             ),
             UpdateStatus::Updated | UpdateStatus::WouldUpdate => {
                 let verb = if p.status == UpdateStatus::Updated {
@@ -1175,36 +1195,51 @@ fn print_human(report: &UpdateReport) {
                     "Would update"
                 };
                 println!(
-                    "{verb} {} '{}'{}: {} -> {}",
+                    "{} {} '{}'{}: {} -> {}",
+                    if p.status == UpdateStatus::Updated {
+                        style::green(style::bold(verb))
+                    } else {
+                        style::yellow(style::bold(verb))
+                    },
                     p.kind,
-                    p.name,
+                    style::name(&p.name),
                     rename,
-                    short_sha(&p.old_commit_sha),
-                    short_sha(&p.new_commit_sha)
+                    style::dim(short_sha(&p.old_commit_sha)),
+                    style::cyan(short_sha(&p.new_commit_sha))
                 );
                 for f in &p.files_added {
-                    println!("  + {}", f.display());
+                    println!("  {} {}", style::green("+"), f.display());
                 }
                 for f in &p.files_updated {
-                    println!("  ~ {}", f.display());
+                    println!("  {} {}", style::yellow("~"), f.display());
                 }
                 for f in &p.files_removed {
-                    println!("  - {}", f.display());
+                    println!("  {} {}", style::red("-"), f.display());
                 }
                 if !p.new_capabilities.is_empty() {
-                    let caps: Vec<&str> = p
-                        .new_capabilities
-                        .iter()
-                        .copied()
-                        .map(capability_label)
-                        .collect();
-                    println!("  new capabilities: {}", caps.join(", "));
+                    println!(
+                        "  {} {}",
+                        style::yellow("new capabilities:"),
+                        style::capabilities(p.new_capabilities.iter().copied())
+                    );
                 }
                 for k in &p.keys_added {
-                    println!("  key + [{}] {} -> {}", k.section, k.key, k.action);
+                    println!(
+                        "  key {} [{}] {} -> {}",
+                        style::green("+"),
+                        k.section,
+                        k.key,
+                        k.action
+                    );
                 }
                 for k in &p.keys_removed {
-                    println!("  key - [{}] {} -> {}", k.section, k.key, k.action);
+                    println!(
+                        "  key {} [{}] {} -> {}",
+                        style::red("-"),
+                        k.section,
+                        k.key,
+                        k.action
+                    );
                 }
                 if !p.dependencies_installed.is_empty() {
                     println!(
@@ -1219,15 +1254,18 @@ fn print_human(report: &UpdateReport) {
                     );
                 }
                 if let Some(s) = &p.snapshot {
-                    println!("  backup snapshot: {}", s.display());
+                    println!("  {} {}", style::dim("backup snapshot:"), s.display());
                 }
             }
         }
         for w in &p.warnings {
-            println!("  warning: {w}");
+            println!("  {} {w}", style::yellow("warning:"));
         }
     }
     if report.check_skipped {
-        println!("herdr-app check skipped (--skip-check)");
+        println!(
+            "{}",
+            style::yellow("herdr-app check skipped (--skip-check)")
+        );
     }
 }

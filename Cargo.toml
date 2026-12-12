@@ -3,7 +3,7 @@ name = "shepherd"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "CLI tool for safely managing and sharing Herdr layouts and mods via GitHub repositories"
+description = "Install Herdr mods and layouts safely: audit capabilities, lock, update and roll back"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mcilvena/shepherd"
 readme = "README.md"
@@ -11,6 +11,8 @@ keywords = ["herdr", "cli", "layouts", "mods", "github"]
 categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 clap = { version = "4", features = ["derive", "env"] }
 directories = "6"
 serde = { version = "1", features = ["derive"] }

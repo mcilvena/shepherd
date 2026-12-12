@@ -1,5 +1,7 @@
 //! `shepherd diff`: show local modifications for an installed package against its lockfile state.
 
+use crate::style;
+use anstream::println;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -212,22 +214,25 @@ fn print_human(report: &DiffReport) {
     };
 
     println!(
-        "{title} [{}, {}@{}]",
-        report.kind,
-        report.repo_alias,
-        short_sha(&report.commit_sha)
+        "{} {}",
+        style::name(&title),
+        style::dim(format!(
+            "[{}, {}@{}]",
+            report.kind,
+            report.repo_alias,
+            short_sha(&report.commit_sha)
+        ))
     );
 
     if report.clean {
-        println!("No local modifications.");
+        println!("{}", style::green("No local modifications."));
         return;
     }
 
     for entry in &report.files {
         if let Some(diff) = &entry.unified_diff {
-            print!("{diff}");
-            if !diff.ends_with('\n') {
-                println!();
+            for line in diff.lines() {
+                println!("{}", color_diff_line(line));
             }
         } else {
             let expected = entry.expected_sha256.as_deref().unwrap_or("-");
@@ -235,11 +240,26 @@ fn print_human(report: &DiffReport) {
             let note = entry.note.as_deref().unwrap_or("no diff available");
             println!(
                 "{}: {} ({note}; expected={}, actual={})",
-                entry.kind,
+                style::yellow(entry.kind.to_string()),
                 entry.relative_path.display(),
                 short_sha(expected),
                 short_sha(actual),
             );
         }
+    }
+}
+
+/// Color one line of a unified diff: additions green, removals red, hunk headers cyan.
+fn color_diff_line(line: &str) -> String {
+    if line.starts_with("+++") || line.starts_with("---") {
+        style::bold(line)
+    } else if line.starts_with("@@") {
+        style::cyan(line)
+    } else if line.starts_with('+') {
+        style::green(line)
+    } else if line.starts_with('-') {
+        style::red(line)
+    } else {
+        line.to_string()
     }
 }

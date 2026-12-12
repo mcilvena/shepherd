@@ -2,7 +2,7 @@
 
 ## 1. Context & Goals
 
-Shepherd is a Rust CLI (`shepherd`) designed to let an engineering organization (~800 engineers) easily and safely install, update, remove, and share **Herdr** (`herdr-app`) layouts and mods via GitHub repositories.
+Shepherd is a Rust CLI (`shepherd`) that lets anyone, from a solo user to an engineering organization, install, update, remove, and share **Herdr** (`herdr-app`) layouts and mods safely. Packages come from the herdr.dev gallery or any GitHub repository; teams can additionally pin a shared repository and restrict sources with allowlists.
 
 Primary goals:
 1. **Zero-friction adoption**: Works with engineers' existing `git` / SSH / SSO / GHES credentials and optional `gh` CLI.
@@ -25,7 +25,7 @@ Shepherd targets `herdr-app`'s file-based interface (`~/.config/herdr-app`, or `
 
 ### Prior Art & Differentiation
 
-Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `herdr.dev/mods/...`), and community mods such as `manastalukdar/herdr-pkg` and `jacksonpires/herdr-app-mod-manager` provide interactive/UI management for public community packages. Shepherd complements these as a **standalone, single-binary Rust CLI** built for ~800-engineer organizations: layered MDM/user config, GHES + SSH/SSO support, org/repo allowlists, capability-diff auditing, SHA-256 drift protection, and CI PR validation (`shepherd validate`).
+Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `herdr.dev/mods/...`), and community mods such as `manastalukdar/herdr-pkg` and `jacksonpires/herdr-app-mod-manager` provide interactive/UI management for public community packages. Shepherd complements these as a **standalone, single-binary Rust CLI** that also suits larger organizations: layered MDM/user config, GHES + SSH/SSO support, org/repo allowlists, capability-diff auditing, SHA-256 drift protection, and CI PR validation (`shepherd validate`).
 
 ---
 
