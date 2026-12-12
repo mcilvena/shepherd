@@ -74,6 +74,7 @@ Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `h
 ### Layered Configuration
 - **System defaults** (`/etc/shepherd/config.toml` or `/Library/Application Support/shepherd/config.toml`) merge beneath **user config** (`~/.config/shepherd/config.toml`).
 - User config may override `default_repo`, `github_host`, `git_protocol`, and `repos` aliases, while non-empty system `allowed_orgs` / `allowed_repos` policies cannot be loosened by user config.
+- The OS-default **managed** file is always applied when present, even when `--system-config` / `SHEPHERD_SYSTEM_CONFIG` select a different system file (those overrides exist for tests and CI). The managed file wins over the override, and a managed file that cannot be read or parsed is a hard error (fail closed). See `config::load_effective_with_managed`.
 
 ---
 

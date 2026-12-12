@@ -21,6 +21,9 @@ struct DoctorReport {
     shipped_mods: Option<usize>,
     config_exists: bool,
     system_config_exists: bool,
+    /// IT-managed policy file that is always enforced, even over `--system-config`.
+    managed_config_path: std::path::PathBuf,
+    managed_config_exists: bool,
     default_repo: Option<String>,
     github_host: String,
     git_protocol: GitProtocol,
@@ -52,6 +55,7 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
     let config_exists = config_path.is_file();
     let sys_path = paths.system_config_path.as_deref();
     let system_config_exists = sys_path.is_some_and(Path::is_file);
+    let managed_path = crate::paths::default_system_config_path();
     let effective_cfg = config::load_effective(sys_path, &config_path)?;
 
     let report = DoctorReport {
@@ -63,6 +67,8 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
         shipped_mods,
         config_exists,
         system_config_exists,
+        managed_config_path: managed_path.clone(),
+        managed_config_exists: managed_path.is_file(),
         default_repo: effective_cfg.default_repo.clone(),
         github_host: effective_cfg.effective_github_host().to_string(),
         git_protocol: effective_cfg.effective_git_protocol(),
@@ -119,6 +125,22 @@ pub fn run(paths: &AppPaths, json_output: bool) -> Result<()> {
                 } else {
                     "none"
                 }
+            );
+        }
+        println!(
+            "  managed policy: {} ({})",
+            report.managed_config_path.display(),
+            if report.managed_config_exists {
+                style::green("enforced")
+            } else {
+                style::dim("none")
+            }
+        );
+        if !report.allowed_orgs.is_empty() || !report.allowed_repos.is_empty() {
+            println!(
+                "  allowed:        orgs [{}], repos [{}]",
+                report.allowed_orgs.join(", "),
+                report.allowed_repos.join(", ")
             );
         }
         println!(

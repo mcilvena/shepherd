@@ -22,7 +22,8 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn default_system_config_path() -> PathBuf {
+/// OS-default location of the IT-managed policy file.
+pub fn default_system_config_path() -> PathBuf {
     if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/shepherd/config.toml")
     } else if cfg!(target_os = "windows") {
