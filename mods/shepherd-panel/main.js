@@ -85,7 +85,7 @@ export default class ShepherdPanel extends View {
     }
 
     this.search = InputState.new({ placeholder: "Search the gallery, or paste herdr.dev/… or owner/repo" });
-    this.confirm = InputState.new({ placeholder: "Type the package name to confirm" });
+    this.confirm = InputState.new({ placeholder: "package name" });
     this.search.on("change", (_e, cx) => this.scheduleSearch(cx));
     this.search.on("submit", (_e, cx) => this.runSearch(cx));
     this.confirm.on("change", (_e, cx) => cx.notify());
@@ -293,6 +293,11 @@ export default class ShepherdPanel extends View {
       .child(label);
   }
 
+  // A framed text field, so it reads as something you can type into.
+  field(t, input) {
+    return div().px(8).rounded(6).border(1).border_color(t.border).bg(t.background).child(input);
+  }
+
   tabButton(t, id, label, active, onClick) {
     return div().id(id).px(10).py(4).rounded(4).text_size(12).cursor_pointer()
       .text_color(active ? t.foreground : t.muted)
@@ -365,7 +370,7 @@ export default class ShepherdPanel extends View {
     const q = this.query();
     const kinds = [["all", "All"], ["layout", "Layouts"], ["mod", "Mods"]];
     const controls = v_flex().gap(8).px(12).py(8).border_b(1).border_color(t.border)
-      .child(Input.new(this.search).h(34))
+      .child(this.field(t, Input.new(this.search).h(32)))
       .child(h_flex().gap(4)
         .children(kinds.map(([k, label]) =>
           this.tabButton(t, `kind-${k}`, label, this.kind === k, (cx) => {
@@ -538,8 +543,8 @@ export default class ShepherdPanel extends View {
     const bar = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
       .when(blocked, (el) => el.child(div().text_size(12).text_color(t.blocked).child("This package has validation errors and cannot be installed.")))
       .when(!blocked && caps.length > 0, (el) => el
-        .child(div().text_size(12).text_color(t.muted).child(`To install, type ${a.name} below.`))
-        .child(Input.new(this.confirm).h(32)))
+        .child(div().text_size(12).text_color(t.muted).child(`To enable Install, type the name: ${a.name}`))
+        .child(this.field(t, Input.new(this.confirm).h(30))))
       .when(!blocked, (el) => el.child(h_flex().gap(10).items_center()
         .child(this.button(t, "do-install", `Install ${a.name}`, (cx) => this.install(cx), { primary: true, enabled: confirmed }))
         .child(div().text_size(12).text_color(t.muted).child(`Pinned to ${short(a.commit_sha)} · no keybindings`))));
