@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Shepherd",
+  "palette": [
+    {
+      "title": "Shepherd: installed packages",
+      "command": "mod.open",
+      "args": { "name": "shepherd-panel" },
+      "words": "packages mods layouts updates drift shepherd"
+    }
+  ]
+}

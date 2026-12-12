@@ -3,3 +3,7 @@
 .DS_Store
 .env*
 *.swp
+
+# Herdr-generated files inside mods
+mods/*/jsconfig.json
+mods/*/*.d.ts
