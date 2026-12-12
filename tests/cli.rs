@@ -82,6 +82,67 @@ fn doctor_json_succeeds_with_isolated_dirs() {
 }
 
 #[test]
+fn browse_searches_the_cached_gallery_and_reports_json() {
+    let herdr_home = TempDir::new().expect("create temp herdr_home");
+    let config_dir = TempDir::new().expect("create temp config_dir");
+    let missing_sys = config_dir.path().join("missing-system.toml");
+
+    // A fresh cache file means no network is touched.
+    let cache = config_dir.path().join("cache");
+    std::fs::create_dir_all(&cache).expect("create cache dir");
+    std::fs::write(
+        cache.join("gallery.html"),
+        r#"<div class="card" data-type="mods" data-text="a git panel acme" data-stars="7" data-updated="2026-01-02T00:00:00Z" data-name="Git Panel" data-blurb="Shows git" data-owner="acme" data-gh="https://github.com/acme/tools/tree/main/git-panel" data-page="/mods/acme/git-panel/">
+<div class="card" data-type="layouts" data-text="a calm cockpit evil" data-stars="9" data-updated="2026-01-03T00:00:00Z" data-name="Cockpit" data-blurb="Calm" data-owner="evil" data-gh="https://github.com/evil/layouts/tree/main/cockpit" data-page="/layouts/evil/cockpit/">"#,
+    )
+    .expect("seed gallery cache");
+
+    let base = |cmd: &mut assert_cmd::Command| {
+        cmd.args([
+            "--herdr-home",
+            herdr_home.path().to_str().expect("utf8 path"),
+            "--config-dir",
+            config_dir.path().to_str().expect("utf8 path"),
+            "--system-config",
+            missing_sys.to_str().expect("utf8 path"),
+        ]);
+    };
+
+    let mut cmd = cargo_bin_cmd!("shepherd");
+    base(&mut cmd);
+    let out = cmd
+        .args(["--json", "browse", "git"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).expect("browse json");
+    assert_eq!(json["total_matches"], 1);
+    assert_eq!(json["results"][0]["name"], "Git Panel");
+    assert_eq!(json["results"][0]["spec"], "herdr.dev/mods/acme/git-panel");
+
+    // An organization allowlist hides entries from other owners.
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "version = 1\nallowed_orgs = [\"acme\"]\n",
+    )
+    .expect("write config");
+    let mut cmd = cargo_bin_cmd!("shepherd");
+    base(&mut cmd);
+    let out = cmd
+        .args(["--json", "browse"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).expect("browse json");
+    assert_eq!(json["hidden_by_policy"], 1);
+    assert_eq!(json["results"].as_array().expect("results").len(), 1);
+}
+
+#[test]
 fn output_is_plain_when_piped_and_colored_only_when_forced() {
     let herdr_home = TempDir::new().expect("create temp herdr_home");
     let config_dir = TempDir::new().expect("create temp config_dir");

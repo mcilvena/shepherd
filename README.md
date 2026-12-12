@@ -76,7 +76,7 @@ That is Herdr's built-in flow, and it is quick. Shepherd is for when you want mo
 | Refuses to overwrite Herdr-shipped layouts and mods | Up to the agent | **Always** |
 | Runs in CI and scripts | No | **Yes (`--json`, `validate`)** |
 
-If you would rather manage mods from inside Herdr, take a look at [herdr-pkg](https://github.com/manastalukdar/herdr-pkg), a mod that installs, updates and removes packages from a panel. Shepherd is the terminal and CI counterpart.
+Prefer a panel to a terminal? Shepherd ships one too (see below), and [herdr-pkg](https://github.com/manastalukdar/herdr-pkg) is another take on managing mods from inside Herdr.
 
 ## What it protects you from
 
@@ -88,11 +88,19 @@ If you would rather manage mods from inside Herdr, take a look at [herdr-pkg](ht
 
 ## See it inside Herdr
 
-This repository is also a Herdr mod. Install the read-only **Shepherd panel** and open it from the command palette (**Shepherd: installed packages**) to see installed packages, local edits and available updates without leaving Herdr:
+This repository is also a Herdr mod. Install the **Shepherd panel** and open it from the command palette (**Shepherd: packages**):
 
 ```sh
 shepherd install mcilvena/shepherd
 ```
+
+- **Installed:** your packages, local edits and available updates.
+- **Browse:** search the herdr.dev gallery (or paste a gallery link or `owner/repo`) and open any entry.
+- **Audit, then install:** the panel shows every capability the package uses and where, before anything is installed. The install is pinned to the exact commit you reviewed, and a package that uses any capability needs its name typed to confirm.
+
+The panel runs the same `shepherd` commands you would, so your organization's allowlist applies. Entries your policy would refuse are hidden. Keybindings are never merged from the panel; update, rollback and remove stay in the terminal.
+
+The same search is available on the command line: `shepherd browse git --kind mod`.
 
 ## Share your own layout or mod
 
@@ -123,6 +131,7 @@ shepherd install dev-cockpit
 ```text
 shepherd doctor                  Check environment, tools, config, and Herdr home
 shepherd list                    List installed and available layouts/mods
+shepherd browse [query]          Search the herdr.dev gallery
 shepherd inspect <package>       Show recipe, files, and capability audit
 shepherd install <package>       Install a layout or mod safely
 shepherd update [package|--all]  Update managed packages with drift checks and backups

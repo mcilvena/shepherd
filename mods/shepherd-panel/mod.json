@@ -3,10 +3,10 @@
   "title": "Shepherd",
   "palette": [
     {
-      "title": "Shepherd: installed packages",
+      "title": "Shepherd: packages",
       "command": "mod.open",
       "args": { "name": "shepherd-panel" },
-      "words": "packages mods layouts updates drift shepherd"
+      "words": "packages mods layouts install browse gallery updates drift shepherd"
     }
   ]
 }

@@ -55,6 +55,21 @@ pub fn run(cli: Cli) -> Result<()> {
             available,
             repo,
         } => commands::list::run(&paths, installed, available, repo.as_deref(), cli.json),
+        Commands::Browse {
+            query,
+            kind,
+            sort,
+            limit,
+            refresh,
+        } => commands::browse::run(
+            &paths,
+            query.as_deref(),
+            kind,
+            sort,
+            limit,
+            refresh,
+            cli.json,
+        ),
         Commands::Inspect { package } => commands::inspect::run(&paths, &package, cli.json),
         Commands::Install {
             package,
