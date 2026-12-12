@@ -1,6 +1,6 @@
 [package]
 name = "shepherd"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Install Herdr mods and layouts safely: audit capabilities, lock, update and roll back"
