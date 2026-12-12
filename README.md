@@ -114,9 +114,47 @@ shepherd config set default_repo acme/herdr-packages
 shepherd install dev-cockpit
 ```
 
-- Layered config: `~/.config/shepherd/config.toml` over optional system-wide defaults (`/etc/shepherd/config.toml` on Linux, `/Library/Application Support/shepherd/config.toml` on macOS), so IT can ship defaults with MDM.
+- Layered config: `~/.config/shepherd/config.toml` over optional system-wide defaults, so IT can ship defaults with MDM. See [Managing Shepherd with MDM](#managing-shepherd-with-mdm).
 - `allowed_orgs` and `allowed_repos` restrict where packages may come from.
 - GitHub Enterprise Server (`github_host`) and SSH or HTTPS (`git_protocol`) are supported, using your existing git credentials.
+
+### Managing Shepherd with MDM
+
+Deploy a policy file with your MDM or configuration-management tool:
+
+| OS | Path |
+|---|---|
+| Linux | `/etc/shepherd/config.toml` |
+| macOS | `/Library/Application Support/shepherd/config.toml` |
+| Windows | `%PROGRAMDATA%\shepherd\config.toml` |
+
+```toml
+version = 1
+
+# Packages may only come from these GitHub organizations...
+allowed_orgs = ["acme", "acme-eng"]
+# ...and/or exact repositories. If both are set, a package must satisfy both.
+allowed_repos = ["acme/herdr-packages"]
+
+# Optional defaults
+default_repo = "acme/herdr-packages"
+github_host  = "github.acme.com"     # GitHub Enterprise Server
+git_protocol = "https"               # or "ssh"
+
+# Pre-register shared repositories for everyone
+[[repos]]
+alias  = "acme"
+remote = "acme/herdr-packages"
+```
+
+What the policy enforces:
+
+- **Allowlists cannot be loosened.** A non-empty `allowed_orgs` / `allowed_repos` in the managed file always wins over the user's own `config.toml`, `--system-config` and `SHEPHERD_SYSTEM_CONFIG`.
+- **Every route is checked.** `install`, `inspect`, `update`, `repo add`, and herdr.dev gallery URLs (checked against the real GitHub owner behind the entry). Local filesystem paths are refused while a policy is active.
+- **Fails closed.** If the managed file exists but cannot be read or parsed, commands stop with an error instead of running without the policy.
+- **Easy to verify.** `shepherd doctor` shows the managed file path and the effective allowlists.
+
+What it does not do: Shepherd can only control Shepherd. Users can still ask an agent to install a mod, copy files into `~/.config/herdr-app/` or run their own build of the binary. For a hard guarantee, make the `shepherd` binary and the policy file root-owned and not writable by users, and combine this with your endpoint controls. On Windows, `%PROGRAMDATA%` is read from the environment, so lock down the environment as well.
 
 ## Commands
 
