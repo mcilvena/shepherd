@@ -142,6 +142,51 @@ fn browse_searches_the_cached_gallery_and_reports_json() {
     assert_eq!(json["results"].as_array().expect("results").len(), 1);
 }
 
+/// The panel must never install on its own: `shepherd install` may only be started from the
+/// Install button's click handler.
+#[test]
+fn panel_only_installs_from_the_install_button() {
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("mods/shepherd-panel/main.js"),
+    )
+    .expect("read panel source");
+
+    // Exactly one call site passes "install" to shepherd.
+    assert_eq!(
+        src.matches("\"install\", \"--json\"").count(),
+        1,
+        "the panel must have a single `shepherd install` call"
+    );
+    // It lives in `install(cx)`, which is called from exactly one place: the button's on_click.
+    let calls: Vec<&str> = src
+        .lines()
+        .filter(|l| l.contains("this.install("))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "install() must have a single caller: {calls:?}"
+    );
+    assert!(
+        calls[0].contains("\"do-install\"") && calls[0].contains("this.install(cx)"),
+        "install() must only be reachable from the Install button: {}",
+        calls[0]
+    );
+    // No timers or key handlers may start it.
+    for banned in [
+        "on(\"submit\", (_e, cx) => this.install",
+        "timer.after(0",
+        "this.install(cx);\n    this.",
+    ] {
+        assert!(
+            !src.contains(banned),
+            "unexpected install trigger: {banned}"
+        );
+    }
+    // Install is pinned and never merges keybindings.
+    assert!(src.contains("\"--no-keys\", \"--ref\", sha"));
+}
+
 #[test]
 fn output_is_plain_when_piped_and_colored_only_when_forced() {
     let herdr_home = TempDir::new().expect("create temp herdr_home");

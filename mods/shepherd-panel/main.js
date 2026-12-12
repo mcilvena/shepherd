@@ -8,6 +8,10 @@
 //     exact commit that was audited (`--ref <sha>`);
 //   * a package that uses any capability (exec, filesystem, ...) needs its name typed to confirm.
 // Keybindings are never merged from here (`--no-keys`); use the terminal to review those.
+//
+// NOTHING INSTALLS UNLESS YOU CLICK "Install". Opening a package only runs `shepherd inspect`
+// (read-only). The one `shepherd install` call lives in `install()`, which is reached only from the
+// Install button's click handler; a test in the repo fails if that ever changes.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -215,6 +219,7 @@ export default class ShepherdPanel extends View {
         if (this.detail !== d) return;
         if (r.code !== 0) {
           d.stage = "error";
+          d.failedStep = "audit";
           d.error = this.failure(r);
         } else {
           d.audit = JSON.parse(r.stdout);
@@ -223,6 +228,7 @@ export default class ShepherdPanel extends View {
       } catch (e) {
         if (this.detail === d) {
           d.stage = "error";
+          d.failedStep = "audit";
           d.error = String(e);
         }
       }
@@ -252,6 +258,7 @@ export default class ShepherdPanel extends View {
         if (this.detail !== d) return;
         if (r.code !== 0) {
           d.stage = "error";
+          d.failedStep = "install";
           d.error = this.failure(r);
         } else {
           d.result = JSON.parse(r.stdout);
@@ -261,6 +268,7 @@ export default class ShepherdPanel extends View {
       } catch (e) {
         if (this.detail === d) {
           d.stage = "error";
+          d.failedStep = "install";
           d.error = String(e);
         }
       }
@@ -401,10 +409,13 @@ export default class ShepherdPanel extends View {
 
     let body;
     if (d.stage === "auditing") {
-      body = div().p(12).text_color(t.muted).child("Auditing… cloning the repository and scanning every file. Nothing is installed yet.");
+      body = div().p(12).text_color(t.muted).child("Auditing… reading the package to see what it can do. Nothing is being installed.");
     } else if (d.stage === "error") {
+      const auditFailed = d.failedStep !== "install";
       body = v_flex().p(12).gap(6)
-        .child(div().text_color(t.blocked).child("This did not work"))
+        .child(div().text_color(t.blocked).child(auditFailed ? "Could not audit this package" : "Install failed"))
+        .child(div().text_size(12).text_color(t.done).child(
+          auditFailed ? "Nothing was installed. An audit only reads the package." : "The install did not complete."))
         .child(div().text_size(12).text_color(t.muted).child(d.error));
     } else if (d.stage === "installing") {
       body = div().p(12).text_color(t.muted).child("Installing…");
