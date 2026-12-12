@@ -185,6 +185,24 @@ fn panel_only_installs_from_the_install_button() {
     }
     // Install is pinned and never merges keybindings.
     assert!(src.contains("\"--no-keys\", \"--ref\", sha"));
+
+    // Removal is just as explicit: one call, one caller, only the confirm button, never forced.
+    assert_eq!(src.matches("\"remove\", \"--json\"").count(), 1);
+    let removers: Vec<&str> = src.lines().filter(|l| l.contains("this.remove(")).collect();
+    assert_eq!(
+        removers.len(),
+        1,
+        "remove() must have a single caller: {removers:?}"
+    );
+    assert!(
+        removers[0].contains("this.remove(cx)") && src.contains("\"do-remove\""),
+        "remove() must only be reachable from the confirm button: {}",
+        removers[0]
+    );
+    assert!(
+        !src.contains("\"--force\""),
+        "the panel must never pass --force"
+    );
 }
 
 #[test]

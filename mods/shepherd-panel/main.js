@@ -20,6 +20,7 @@ import { exec, theme, checking, props } from "herdr";
 const REFRESH_MS = 60_000;
 const SEARCH_DEBOUNCE_MS = 300;
 const RISKY = new Set(["exec", "herdr_core", "network_fetch", "helper_script"]);
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._\-:/@+~]{0,299}$/;
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 
@@ -75,6 +76,7 @@ export default class ShepherdPanel extends View {
     this.browsing = false;
     this.searchSeq = 0;
 
+    this.removal = null; // { name, stage: "confirm"|"removing"|"error", error }
     this.detail = null; // { spec, title, stage, audit, error, result }
     this.search = null;
 
@@ -264,6 +266,31 @@ export default class ShepherdPanel extends View {
     });
   }
 
+  // Removal runs only from the confirm button in the row (see installedRow). Packages with local
+  // edits are never offered here: deleting those needs `--force`, which stays a terminal decision.
+  remove(cx) {
+    const rm = this.removal;
+    if (!rm || rm.stage !== "confirm" || !NAME_RE.test(rm.name)) return;
+    rm.stage = "removing";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await this.shepherd(["remove", "--json", rm.name], 60_000);
+        if (r.code !== 0) {
+          rm.stage = "error";
+          rm.error = this.failure(r);
+        } else {
+          if (this.removal === rm) this.removal = null;
+          this.refresh(cx);
+        }
+      } catch (e) {
+        rm.stage = "error";
+        rm.error = String(e);
+      }
+      cx.notify();
+    });
+  }
+
   // ---- UI pieces ---------------------------------------------------------------------------
 
   badge(t, text, color) {
@@ -309,6 +336,10 @@ export default class ShepherdPanel extends View {
     if (p.upstream_status === "pinned") badges.push(this.badge(t, "pinned", t.muted));
     if (p.clean && badges.length === 0) badges.push(this.badge(t, "clean", t.done));
 
+    const rm = this.removal && this.removal.name === p.installed_as ? this.removal : null;
+    if (rm) return this.removeConfirmRow(t, p, rm);
+
+    const removable = p.clean && NAME_RE.test(p.installed_as);
     return h_flex().id(`pkg-${p.installed_as}`).px(12).py(6).gap(8).items_center().justify_between()
       .hover((s) => s.bg(t.raised))
       .child(
@@ -316,7 +347,26 @@ export default class ShepherdPanel extends View {
           .child(div().text_color(t.foreground).truncate().child(p.installed_as))
           .child(div().text_size(12).text_color(t.muted).child(`${p.kind} · ${short(p.commit_sha)}`)),
       )
-      .child(h_flex().gap(4).children(badges));
+      .child(h_flex().gap(8).items_center().children(badges)
+        .when(removable, (el) => el.child(
+          div().id(`ask-remove-${p.installed_as}`).px(6).py(3).rounded(4).text_size(12).text_color(t.muted)
+            .cursor_pointer().hover((s) => s.text_color(t.blocked))
+            .on_click((_e, cx) => { this.removal = { name: p.installed_as, stage: "confirm" }; cx.notify(); })
+            .child("Remove"))));
+  }
+
+  removeConfirmRow(t, p, rm) {
+    return v_flex().id(`pkg-${p.installed_as}`).px(12).py(8).gap(8).bg(t.raised)
+      .child(div().text_color(t.foreground).child(`Remove ${p.installed_as}?`))
+      .child(div().text_size(12).text_color(t.muted).child(
+        rm.stage === "error"
+          ? `Could not remove it: ${rm.error}`
+          : "This deletes the files Shepherd installed. Your other packages are not touched."))
+      .child(h_flex().gap(8)
+        .child(this.button(t, "do-remove", rm.stage === "removing" ? "Removing…" : `Remove ${p.installed_as}`,
+          (cx) => this.remove(cx), { enabled: rm.stage === "confirm" }))
+        .child(this.button(t, "cancel-remove", "Cancel",
+          (cx) => { this.removal = null; cx.notify(); }, { enabled: rm.stage !== "removing" })));
   }
 
   browseRow(t, c) {
@@ -563,7 +613,7 @@ export default class ShepherdPanel extends View {
       .child(body)
       .when(onInstalled, (el) => el.child(
         h_flex().flex_none().px(12).py(6).gap(8).items_center().justify_between().border_t(1).border_color(t.border)
-          .child(div().text_size(12).text_color(t.muted).child("Update or remove in a terminal: shepherd update · remove"))
+          .child(div().text_size(12).text_color(t.muted).child("Update, or remove edited packages, in a terminal: shepherd update · remove --force"))
           .child(div().id("refresh").px(8).py(4).rounded(4).text_size(12).text_color(t.foreground).cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.refresh(cx))
