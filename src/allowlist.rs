@@ -273,6 +273,16 @@ pub fn is_herdr_dev_remote(remote: &str) -> bool {
 }
 
 /// The package selector encoded in a gallery slug (`<repo>--<package>`), if any.
+/// For a gallery slug like `skillshare--herdr--skillshare`, the folder path inside the repository
+/// when the package is nested (`herdr/skillshare`). `None` for ordinary slugs.
+///
+/// The gallery joins path segments with `--`, so this is a guess that callers must confirm
+/// against the checkout.
+pub fn herdr_dev_nested_subpath(remote: &str) -> Option<String> {
+    let hint = herdr_dev_package_hint(remote)?;
+    hint.contains("--").then(|| hint.replace("--", "/"))
+}
+
 pub fn herdr_dev_package_hint(remote: &str) -> Option<String> {
     let trimmed = remote.trim();
     let rest = trimmed
@@ -586,5 +596,26 @@ mod tests {
             check_remote_allowed("evil/sneaky", &cfg),
             Err(ShepherdError::NotAllowed { .. })
         ));
+    }
+    #[test]
+    fn nested_subpath_comes_from_extra_double_dash_segments() {
+        assert_eq!(
+            herdr_dev_nested_subpath("herdr.dev/layouts/runkids/skillshare--herdr--skillshare"),
+            Some("herdr/skillshare".to_string())
+        );
+        assert_eq!(
+            herdr_dev_nested_subpath(
+                "herdr.dev/mods/stefanoginella/herdr-powertools--packages--file-explorer"
+            ),
+            Some("packages/file-explorer".to_string())
+        );
+        assert_eq!(
+            herdr_dev_nested_subpath("herdr.dev/mods/kryptamine/herdr-auto-title--mod"),
+            None
+        );
+        assert_eq!(
+            herdr_dev_nested_subpath("herdr.dev/layouts/herdrdev/pasture"),
+            None
+        );
     }
 }
