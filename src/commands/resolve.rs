@@ -52,6 +52,53 @@ pub(crate) struct ResolvedPackage {
     _scratch: Option<ScratchDir>,
 }
 
+/// A GitHub web address such as `https://github.com/owner/repo/tree/main/packages/foo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GithubTree {
+    /// `owner/repo`, expanded later with the user's host and protocol settings.
+    remote: String,
+    git_ref: String,
+    /// Folder inside the repository, when the link points below the root.
+    subpath: Option<String>,
+}
+
+/// Recognise a browser link to a folder of a repository on the configured GitHub host.
+///
+/// Deliberately strict: `https` only, the exact configured host (no user info or port), plain
+/// `owner/repo` segments, and nothing percent-encoded. The ref is the first segment after
+/// `tree/`, so a branch name containing `/` needs `--ref` instead.
+fn parse_github_tree_url(raw: &str, cfg: &Config) -> Option<GithubTree> {
+    let rest = raw.trim().strip_prefix("https://")?;
+    let rest = rest.split(['?', '#']).next()?;
+    let mut parts = rest.split('/');
+    if parts.next()? != cfg.effective_github_host() {
+        return None;
+    }
+    let segs: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if segs.len() < 4 || segs[2] != "tree" || !plain(segs[0]) || !plain(segs[1]) {
+        return None;
+    }
+    let git_ref = segs[3];
+    if git_ref.contains('%') || git_ref.contains(['\\', ':']) {
+        return None;
+    }
+    let sub = &segs[4..];
+    if sub.iter().any(|p| !plain(p)) {
+        return None;
+    }
+    Some(GithubTree {
+        remote: format!("{}/{}", segs[0], segs[1]),
+        git_ref: git_ref.to_string(),
+        subpath: (!sub.is_empty()).then(|| sub.join("/")),
+    })
+}
+
 /// Parse a `<package>` argument according to the addressing rules in `docs/ARCHITECTURE.md`.
 pub fn parse_package_spec(raw: &str, cfg: &Config) -> Result<PackageSpec> {
     let trimmed = raw.trim();
@@ -123,6 +170,30 @@ pub(crate) fn resolve_package(
         }
         None => None,
     };
+
+    if let Some(tree) = parse_github_tree_url(spec, cfg) {
+        // An explicit --ref wins over the ref in the link.
+        let link_ref = tree.git_ref.as_str();
+        git::validate_git_ref(link_ref)?;
+        let git_ref = normalized_ref.unwrap_or(link_ref);
+        let (resolved, mut found) = clone_ad_hoc(cfg, &tree.remote, Some(git_ref))?;
+        let package = match tree.subpath.as_deref() {
+            Some(sub) => {
+                let pkg =
+                    discovery::add_nested_package(&resolved.repo_root, Path::new(sub), &mut found)?;
+                let Some(pkg) = pkg else {
+                    return Err(ShepherdError::PackageNotFound {
+                        package: sub.to_string(),
+                        repo: format!("'{}' at '{git_ref}'", tree.remote),
+                        available: available_suffix(&found),
+                    });
+                };
+                Some(pkg.name)
+            }
+            None => None,
+        };
+        return select_ad_hoc_package(resolved, found, &tree.remote, package.as_deref());
+    }
 
     match parse_package_spec(spec, cfg)? {
         PackageSpec::Configured { alias, package } => resolve_configured(
@@ -628,5 +699,47 @@ mod tests {
     fn rejects_invalid_package_selector() {
         let cfg = Config::default();
         assert!(parse_package_spec("owner/repo:Bad_Name", &cfg).is_err());
+    }
+
+    #[test]
+    fn parses_github_tree_links_strictly() {
+        let cfg = Config::default();
+        let t = parse_github_tree_url(
+            "https://github.com/stefanoginella/herdr-powertools/tree/main/packages/agent-usage/",
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(t.remote, "stefanoginella/herdr-powertools");
+        assert_eq!(t.git_ref, "main");
+        assert_eq!(t.subpath.as_deref(), Some("packages/agent-usage"));
+
+        let root =
+            parse_github_tree_url("https://github.com/o/r/tree/v1.2.0?tab=x#y", &cfg).unwrap();
+        assert_eq!((root.git_ref.as_str(), root.subpath), ("v1.2.0", None));
+
+        for bad in [
+            "http://github.com/o/r/tree/main/x",
+            "https://github.com@evil.example/o/r/tree/main/x",
+            "https://github.com:8443/o/r/tree/main/x",
+            "https://evil.example/o/r/tree/main/x",
+            "https://github.com/o/r/blob/main/x",
+            "https://github.com/o/r/tree/main/../x",
+            "https://github.com/o/r/tree/main/%2e%2e/x",
+            "https://github.com/o/r/tree",
+            "https://github.com/o/r",
+            "https://github.com/../r/tree/main",
+        ] {
+            assert!(parse_github_tree_url(bad, &cfg).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tree_links_follow_the_configured_github_host() {
+        let cfg = Config {
+            github_host: Some("github.acme.com".to_string()),
+            ..Config::default()
+        };
+        assert!(parse_github_tree_url("https://github.acme.com/o/r/tree/main/x", &cfg).is_some());
+        assert!(parse_github_tree_url("https://github.com/o/r/tree/main/x", &cfg).is_none());
     }
 }
