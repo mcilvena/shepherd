@@ -13,6 +13,7 @@ pub mod herdr;
 pub mod keys;
 pub mod lockfile;
 pub mod model;
+pub mod modinfo;
 pub mod paths;
 pub mod rewrite;
 pub mod staging;
