@@ -37,7 +37,10 @@ fn version_prints_package_version() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::contains("shepherd 0.1.0"));
+        .stdout(predicate::str::contains(concat!(
+            "shepherd ",
+            env!("CARGO_PKG_VERSION")
+        )));
 }
 
 #[test]
