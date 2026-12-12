@@ -130,6 +130,53 @@ pub fn discover_repo(repo_root: &Path) -> Result<RepoDiscovery> {
     })
 }
 
+/// Add the package that lives at `subpath` (for example `herdr/skillshare`) to `discovery`.
+///
+/// Normal discovery only looks at the repository root and its immediate folders, so packages
+/// published deeper (the herdr.dev gallery links to them by folder) are invisible to it. This looks
+/// at exactly one explicit folder. The package is named after the last path segment.
+///
+/// Returns the package, or `None` when `subpath` is not a safe relative path to a real folder that
+/// holds `layouts/` or `mods/`. Symlinked folders are refused so a repository cannot point the
+/// lookup outside its own checkout.
+pub fn add_nested_package(
+    repo_root: &Path,
+    subpath: &Path,
+    discovery: &mut RepoDiscovery,
+) -> Result<Option<DiscoveredPackage>> {
+    use std::path::Component;
+
+    let mut names = Vec::new();
+    for c in subpath.components() {
+        match c {
+            Component::Normal(n) if !n.to_string_lossy().starts_with('.') => names.push(n),
+            _ => return Ok(None),
+        }
+    }
+    let Some(last) = names.last().map(|n| n.to_string_lossy().into_owned()) else {
+        return Ok(None);
+    };
+
+    let mut full = repo_root.to_path_buf();
+    for n in &names {
+        full.push(n);
+        if !is_real_dir(&full) {
+            return Ok(None);
+        }
+    }
+    if !is_real_dir(&full.join("layouts")) && !is_real_dir(&full.join("mods")) {
+        return Ok(None);
+    }
+
+    let rel: PathBuf = names.iter().collect();
+    if let Some(existing) = discovery.packages.iter().find(|p| p.repo_rel_path == rel) {
+        return Ok(Some(existing.clone()));
+    }
+    let pkg = scan_package_dir(&full, &rel, Some(last), &mut discovery.issues)?;
+    discovery.packages.push(pkg.clone());
+    Ok(Some(pkg))
+}
+
 /// Recursively walk a Herdr layout JSON document and collect all referenced mod names.
 ///
 /// Collects every `"content": { "mod": "<name>" }` entry as well as any `link_handlers`
@@ -1066,6 +1113,62 @@ mod tests {
                 .any(|i| i.severity == IssueSeverity::Error && i.message.contains("symlinks")),
             "expected symlink error: {:?}",
             disc.issues
+        );
+    }
+    #[test]
+    fn add_nested_package_finds_deep_folder_and_rejects_unsafe_paths() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write(root, "herdr/skillshare/layouts/skillshare.json", "{}");
+        write(root, "herdr/skillshare/RECIPE.md", "# Skillshare\n");
+        write(root, "docs/readme.md", "x");
+
+        // Ordinary discovery cannot see it.
+        let mut found = discover_repo(root).expect("discover");
+        assert!(found.packages.is_empty());
+
+        let pkg = add_nested_package(root, Path::new("herdr/skillshare"), &mut found)
+            .expect("lookup")
+            .expect("package");
+        assert_eq!(pkg.name, "skillshare");
+        assert_eq!(pkg.repo_rel_path, PathBuf::from("herdr/skillshare"));
+        assert_eq!(found.packages.len(), 1);
+
+        // Asking again does not duplicate it.
+        add_nested_package(root, Path::new("herdr/skillshare"), &mut found).expect("again");
+        assert_eq!(found.packages.len(), 1);
+
+        // Not a package folder, missing, absolute, parent-escaping and hidden paths are refused.
+        for bad in [
+            "docs",
+            "nope/missing",
+            "/etc",
+            "../x",
+            "herdr/../docs",
+            ".git/x",
+            "",
+        ] {
+            assert!(
+                add_nested_package(root, Path::new(bad), &mut found)
+                    .expect("no error")
+                    .is_none(),
+                "should refuse {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn add_nested_package_refuses_symlinked_folders() {
+        let tmp = TempDir::new().expect("tempdir");
+        let outside = TempDir::new().expect("outside");
+        write(outside.path(), "layouts/evil.json", "{}");
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("link")).expect("symlink");
+        let mut found = discover_repo(tmp.path()).expect("discover");
+        assert!(
+            add_nested_package(tmp.path(), Path::new("link"), &mut found)
+                .expect("no error")
+                .is_none()
         );
     }
 }

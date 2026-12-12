@@ -14,6 +14,8 @@ pub struct GallerySource {
     pub repo: String,
     /// Package folder inside the repository (last path segment of the `tree/` link).
     pub package: Option<String>,
+    /// Full folder path inside the repository (`herdr/skillshare`), when there is one.
+    pub subpath: Option<String>,
 }
 
 /// Extract the first `https://github.com/<owner>/<repo>/tree/<ref>[/<subpath>]` link.
@@ -27,14 +29,18 @@ pub fn extract_source(html: &str) -> Option<GallerySource> {
             .unwrap_or(rest.len());
         let parts: Vec<&str> = rest[..end].split('/').collect();
         if parts.len() >= 4 && parts[2] == "tree" && !parts[0].is_empty() && !parts[1].is_empty() {
-            let package = parts[4..]
+            let segments: Vec<&str> = parts[4..]
                 .iter()
-                .rfind(|s| !s.is_empty())
-                .map(|s| (*s).to_string());
+                .copied()
+                .filter(|s| !s.is_empty())
+                .collect();
+            let package = segments.last().map(|s| (*s).to_string());
+            let subpath = (!segments.is_empty()).then(|| segments.join("/"));
             return Some(GallerySource {
                 owner: parts[0].to_string(),
                 repo: parts[1].to_string(),
                 package,
+                subpath,
             });
         }
     }
@@ -159,6 +165,7 @@ mod tests {
                 owner: "herdrdev".into(),
                 repo: "herdr-layout-examples".into(),
                 package: Some("pasture".into()),
+                subpath: Some("pasture".into()),
             })
         );
     }

@@ -223,6 +223,24 @@ fn scratch_checkout(remote: &str, cfg: &Config, git_ref: Option<&str>) -> Result
 }
 
 fn resolve_source(paths: &AppPaths, cfg: &Config, rec: &InstalledRecord) -> Result<SourceCheckout> {
+    let mut checkout = resolve_source_inner(paths, cfg, rec)?;
+    // Packages published deeper than discovery scans (gallery entries like `herdr/skillshare`)
+    // are found again from the path recorded at install time.
+    if rec.repo_rel_path.components().count() > 1 {
+        discovery::add_nested_package(
+            &checkout.repo_root,
+            &rec.repo_rel_path,
+            &mut checkout.discovery,
+        )?;
+    }
+    Ok(checkout)
+}
+
+fn resolve_source_inner(
+    paths: &AppPaths,
+    cfg: &Config,
+    rec: &InstalledRecord,
+) -> Result<SourceCheckout> {
     let tracked = rec.tracked_ref.as_deref();
     let Some(source) = cfg.repos.iter().find(|r| r.alias == rec.repo_alias) else {
         // Ad-hoc remote or local path recorded verbatim.

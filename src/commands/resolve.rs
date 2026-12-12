@@ -1,6 +1,6 @@
 //! Shared package addressing and repository resolution for `inspect` and `install`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -142,7 +142,13 @@ pub(crate) fn resolve_package(
         ),
         PackageSpec::AdHoc { remote, package } => {
             match clone_ad_hoc(cfg, &remote, normalized_ref) {
-                Ok((resolved, found)) => {
+                Ok((resolved, mut found)) => {
+                    let package = nested_gallery_package(
+                        &resolved.repo_root,
+                        &mut found,
+                        allowlist::herdr_dev_nested_subpath(&remote).as_deref(),
+                        package,
+                    )?;
                     select_ad_hoc_package(resolved, found, &remote, package.as_deref())
                 }
                 // Gallery slugs that name the package instead of the repo: follow the page's
@@ -152,8 +158,14 @@ pub(crate) fn resolve_package(
                         return Err(err);
                     };
                     let real = format!("{}/{}", src.owner, src.repo);
-                    let (resolved, found) = clone_ad_hoc(cfg, &real, normalized_ref)?;
-                    select_ad_hoc_package(resolved, found, &real, src.package.as_deref())
+                    let (resolved, mut found) = clone_ad_hoc(cfg, &real, normalized_ref)?;
+                    let package = nested_gallery_package(
+                        &resolved.repo_root,
+                        &mut found,
+                        src.subpath.as_deref().filter(|s| s.contains('/')),
+                        src.package.clone(),
+                    )?;
+                    select_ad_hoc_package(resolved, found, &real, package.as_deref())
                 }
                 Err(err) => Err(err),
             }
@@ -436,6 +448,32 @@ fn clone_ad_hoc(
         },
         found,
     ))
+}
+
+/// Gallery entries can live in a folder deeper than discovery scans (`herdr/skillshare`).
+///
+/// When `subpath` names such a folder in the checkout, add it to `found` and return the package
+/// name to select (the folder's last segment). Otherwise return `package` unchanged, so ordinary
+/// entries behave exactly as before. Nothing is installed here; this only reads the checkout.
+fn nested_gallery_package(
+    repo_root: &Path,
+    found: &mut RepoDiscovery,
+    subpath: Option<&str>,
+    package: Option<String>,
+) -> Result<Option<String>> {
+    let Some(subpath) = subpath else {
+        return Ok(package);
+    };
+    // Only look deeper when the normal lookup did not already find the package.
+    if let Some(name) = package.as_deref()
+        && found.packages.iter().any(|p| p.name == name)
+    {
+        return Ok(package);
+    }
+    match discovery::add_nested_package(repo_root, Path::new(subpath), found)? {
+        Some(pkg) => Ok(Some(pkg.name)),
+        None => Ok(package),
+    }
 }
 
 fn select_ad_hoc_package(
