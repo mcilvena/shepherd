@@ -724,7 +724,10 @@ pub fn reconstruct_baseline_files(
         Some(&record.commit_sha),
     )?;
 
-    let discovered = discovery::discover_repo(&checkout_dir)?;
+    let mut discovered = discovery::discover_repo(&checkout_dir)?;
+    if record.repo_rel_path.components().count() > 1 {
+        discovery::add_nested_package(&checkout_dir, &record.repo_rel_path, &mut discovered)?;
+    }
     let Some(pkg) = discovered
         .packages
         .iter()
