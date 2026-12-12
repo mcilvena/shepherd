@@ -321,7 +321,7 @@ export default class ShepherdPanel extends View {
       .child(
         v_flex().gap(2).flex_1()
           .child(div().text_color(t.foreground).truncate().child(p.installed_as))
-          .child(div().text_size(11).text_color(t.dim).child(`${p.kind} · ${short(p.commit_sha)}`)),
+          .child(div().text_size(12).text_color(t.muted).child(`${p.kind} · ${short(p.commit_sha)}`)),
       )
       .child(h_flex().gap(4).children(badges));
   }
@@ -335,9 +335,9 @@ export default class ShepherdPanel extends View {
           .child(div().text_color(t.foreground).truncate().flex_1().child(c.name))
           .child(h_flex().gap(6).items_center()
             .child(this.badge(t, c.kind, t.muted))
-            .child(div().text_size(11).text_color(t.dim).child(`★ ${fmtStars(c.stars)}`))),
+            .child(div().text_size(12).text_color(t.muted).child(`★ ${fmtStars(c.stars)}`))),
       )
-      .child(div().text_size(11).text_color(t.dim).child(`by ${c.owner}`))
+      .child(div().text_size(12).text_color(t.muted).child(`by ${c.owner}`))
       .when(Boolean(c.blurb), (el) => el.child(div().text_size(12).text_color(t.muted).truncate().child(c.blurb)));
   }
 
@@ -349,7 +349,7 @@ export default class ShepherdPanel extends View {
       return v_flex().p(12).gap(6)
         .child(div().text_color(t.blocked).child("Could not run shepherd"))
         .child(div().text_size(12).text_color(t.muted).child(this.error))
-        .child(div().text_size(12).text_color(t.dim).child("Install it from github.com/mcilvena/shepherd and make sure it is on your PATH."));
+        .child(div().text_size(12).text_color(t.muted).child("Install it from github.com/mcilvena/shepherd and make sure it is on your PATH."));
     }
     if (!r) return div().p(12).text_color(t.muted).child("Loading…");
     if (r.packages.length === 0) {
@@ -395,7 +395,7 @@ export default class ShepherdPanel extends View {
       if (b.hidden_by_policy > 0) notes.push(`${b.hidden_by_policy} entries are hidden by your organization's allowlist.`);
       list = v_flex().id("gallery-list").flex_1().overflow_y_scrollbar().py(4)
         .children(b.results.map((c) => this.browseRow(t, c)))
-        .children(notes.map((n) => div().px(12).py(4).text_size(11).text_color(t.dim).child(n)));
+        .children(notes.map((n) => div().px(12).py(4).text_size(12).text_color(t.muted).child(n)));
     }
     return v_flex().flex_1().child(controls).child(list);
   }
@@ -403,87 +403,148 @@ export default class ShepherdPanel extends View {
   detailBody(t) {
     const d = this.detail;
     const back = (cx) => { this.detail = null; cx.notify(); };
-    const header = h_flex().px(12).py(8).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(this.button(t, "detail-back", "← Back", back))
-      .child(div().text_color(t.foreground).truncate().flex_1().child(d.title));
+    const header = h_flex().flex_none().px(12).py(8).gap(10).items_center().border_b(1).border_color(t.border)
+      .child(div().id("detail-back").px(6).py(4).rounded(4).text_size(12).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => back(cx))
+        .child("← Back"))
+      .child(div().font_semibold().text_color(t.foreground).truncate().flex_1().child(d.title));
 
-    let body;
+    let content;
+    let bar = null;
     if (d.stage === "auditing") {
-      body = div().p(12).text_color(t.muted).child("Auditing… reading the package to see what it can do. Nothing is being installed.");
+      content = v_flex().p(12).gap(6)
+        .child(div().text_color(t.foreground).child("Auditing…"))
+        .child(div().text_size(12).text_color(t.muted).child("Reading the package to see what it can do. Nothing is being installed."));
     } else if (d.stage === "error") {
-      const auditFailed = d.failedStep !== "install";
-      body = v_flex().p(12).gap(6)
-        .child(div().text_color(t.blocked).child(auditFailed ? "Could not audit this package" : "Install failed"))
-        .child(div().text_size(12).text_color(t.done).child(
-          auditFailed ? "Nothing was installed. An audit only reads the package." : "The install did not complete."))
-        .child(div().text_size(12).text_color(t.muted).child(d.error));
+      content = this.errorBody(t, d);
     } else if (d.stage === "installing") {
-      body = div().p(12).text_color(t.muted).child("Installing…");
+      content = v_flex().p(12).gap(6)
+        .child(div().text_color(t.foreground).child(`Installing ${d.audit.name}…`))
+        .child(div().text_size(12).text_color(t.muted).child("Pinned to the commit you reviewed."));
     } else if (d.stage === "done") {
       const note = d.result?.keys_skipped
         ? "This package ships keybindings. They were not merged; run `shepherd install` in a terminal to review them."
         : null;
-      body = v_flex().p(12).gap(8)
-        .child(div().text_color(t.done).child(`Installed ${d.audit.name}`))
+      content = v_flex().p(12).gap(8)
+        .child(div().text_color(t.done).font_semibold().child(`Installed ${d.audit.name}`))
         .child(div().text_size(12).text_color(t.muted).child(
           d.audit.kind === "layout"
             ? `Switch to it with: herdr-app do layout.switch --name ${d.audit.name}`
             : "Open it from the command palette, or restart Herdr if it does not appear."))
-        .when(Boolean(note), (el) => el.child(div().text_size(12).text_color(t.accent).child(note)));
+        .when(Boolean(note), (el) => el.child(div().text_size(12).text_color(t.accent).child(note)))
+        .child(h_flex().child(this.button(t, "done-back", "Back to results", back)));
     } else {
-      body = this.auditBody(t, d);
+      const parts = this.auditParts(t, d);
+      content = parts.content;
+      bar = parts.bar;
     }
-    return v_flex().flex_1().child(header).child(body);
+    return v_flex().flex_1().min_h(0)
+      .child(header)
+      .child(content)
+      .when(Boolean(bar), (el) => el.child(bar));
   }
 
-  auditBody(t, d) {
+  // Plain-language explanations of what a failure means, with the raw CLI text kept as "Details".
+  friendly(raw, step) {
+    const r = String(raw ?? "");
+    if (/not allowed|allowed_orgs|allowed_repos/i.test(r)) return "Your organization's policy does not allow this source.";
+    if (/not found in|contains no packages|no Herdr layout or mod/i.test(r)) return "Shepherd could not find a layout or mod in this entry's repository. The entry may be laid out in a way Shepherd does not support yet.";
+    if (/repository not found|could not read|authentication|permission denied|could not resolve|unable to access/i.test(r)) return "Shepherd could not reach the repository. It may be private, renamed or removed, or you may be offline.";
+    if (/timed out|timeout/i.test(r)) return "This took too long. Check your connection and try again.";
+    if (/already exists|collision|shipped|not overwrit|--as/i.test(r)) return "A package with this name is already installed, or ships with Herdr, so Shepherd will not overwrite it.";
+    return step === "install" ? "The install did not complete." : "Shepherd could not audit this package.";
+  }
+
+  errorBody(t, d) {
+    const auditFailed = d.failedStep !== "install";
+    return v_flex().id("error").flex_1().overflow_y_scrollbar().p(12).gap(10)
+      .child(v_flex().gap(4)
+        .child(div().font_semibold().text_color(t.blocked).child(auditFailed ? "Could not audit this package" : "Install failed"))
+        .child(div().text_size(12).text_color(t.done).child(
+          auditFailed ? "Nothing was installed. An audit only reads the package." : "Check Installed to see whether anything was added.")))
+      .child(div().text_color(t.foreground).child(this.friendly(d.error, d.failedStep)))
+      .child(h_flex().gap(8)
+        .child(auditFailed
+          ? this.button(t, "retry", "Try again", (cx) => this.openDetail(d.spec, d.title, cx))
+          : this.button(t, "back-to-review", "Back to review", (cx) => { d.stage = "audit"; d.error = null; cx.notify(); })))
+      .child(v_flex().gap(2)
+        .child(div().text_size(12).text_color(t.muted).child("Details"))
+        .child(div().text_size(12).text_color(t.muted).child(String(d.error ?? "").replace(/^error:\s*/i, ""))));
+  }
+
+  // One line per capability: what it means, in plain words.
+  capInfo(cap) {
+    return {
+      exec: "Runs programs on your computer",
+      herdr_core: "Can change Herdr itself (tabs, panes, settings)",
+      network_fetch: "Connects to the internet",
+      helper_script: "Ships scripts that run outside Herdr",
+      filesystem: "Reads or writes files",
+    }[cap] ?? cap;
+  }
+
+  auditParts(t, d) {
     const a = d.audit;
     const caps = a.capabilities ?? [];
     const blocked = a.error_count > 0;
     const confirmed = this.confirmed(d);
-    const findings = (a.findings ?? []).slice(0, 60);
     const risky = caps.some((c) => RISKY.has(c));
+    const all = a.findings ?? [];
 
-    const installBar = blocked
-      ? div().text_size(12).text_color(t.blocked).child("This package has validation errors and cannot be installed.")
-      : v_flex().gap(8)
-        .when(caps.length > 0, (el) => el
-          .child(div().text_size(12).text_color(risky ? t.blocked : t.accent)
-            .child(risky
-              ? "This package can run programs or change Herdr itself. Review the findings above, then type its name to confirm."
-              : "This package reads or writes files. Review the findings above, then type its name to confirm."))
-          .child(Input.new(this.confirm).h(32)))
-        .child(h_flex().gap(8).items_center()
-          .child(this.button(t, "do-install", `Install at ${short(a.commit_sha)}`, (cx) => this.install(cx), { primary: true, enabled: confirmed }))
-          .child(div().text_size(11).text_color(t.dim).child("Pinned to the audited commit. Keybindings are skipped.")));
+    // Findings grouped by capability, riskiest first.
+    const order = ["exec", "herdr_core", "helper_script", "network_fetch", "filesystem"];
+    const groups = order
+      .map((cap) => [cap, all.filter((f) => f.kind === cap)])
+      .filter(([, list]) => list.length > 0);
 
-    return v_flex().id("audit").flex_1().overflow_y_scrollbar().p(12).gap(10)
+    const riskBox = caps.length === 0
+      ? div().p(10).rounded(6).border(1).border_color(t.done).text_size(12).text_color(t.done).child("No special capabilities detected.")
+      : v_flex().p(10).gap(6).rounded(6).border(1).border_color(risky ? t.blocked : t.accent)
+        .child(div().text_size(12).font_semibold().text_color(risky ? t.blocked : t.accent)
+          .child(risky ? "This package can do more than draw a panel" : "This package reads or writes files"))
+        .children(caps.map((c) => {
+          const n = all.filter((f) => f.kind === c).length;
+          return h_flex().gap(8).items_center().justify_between()
+            .child(h_flex().gap(6).items_center()
+              .child(this.badge(t, c, this.capColor(t, c)))
+              .child(div().text_size(12).text_color(t.foreground).child(this.capInfo(c))))
+            .child(div().text_size(12).text_color(t.muted).child(n > 0 ? `${n}×` : ""));
+        }));
+
+    const content = v_flex().id("audit").flex_1().min_h(0).overflow_y_scrollbar().p(12).gap(12)
       .child(v_flex().gap(2)
         .child(h_flex().gap(6).items_center()
           .child(div().font_semibold().text_color(t.foreground).child(a.name))
           .child(this.badge(t, a.kind, t.muted)))
-        .child(div().text_size(11).text_color(t.dim).child(`${a.repo} @ ${short(a.commit_sha)}`)))
+        .child(div().text_size(12).text_color(t.muted).child(`${a.repo} @ ${short(a.commit_sha)}`)))
       .when(Boolean(a.recipe_summary), (el) => el.child(div().text_size(12).text_color(t.muted).child(a.recipe_summary)))
-      .child(v_flex().gap(4)
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Capabilities"))
-        .child(caps.length === 0
-          ? div().text_size(12).text_color(t.done).child("None detected")
-          : h_flex().gap(4).children(caps.map((c) => this.badge(t, c, this.capColor(t, c))))))
+      .child(riskBox)
       .when((a.issues ?? []).length > 0, (el) => el.child(v_flex().gap(3)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Validation"))
         .children(a.issues.map((i) =>
-          div().text_size(11).text_color(i.severity === "error" ? t.blocked : t.muted).child(`${i.severity}: ${i.message}`)))))
-      .when(findings.length > 0, (el) => el.child(v_flex().gap(3)
+          div().text_size(12).text_color(i.severity === "error" ? t.blocked : t.muted).child(`${i.severity}: ${i.message}`)))))
+      .when(groups.length > 0, (el) => el.child(v_flex().gap(10)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Where it happens"))
-        .children(findings.map((f) =>
-          v_flex().gap(1)
-            .child(h_flex().gap(6).items_center()
-              .child(div().text_size(11).text_color(this.capColor(t, f.kind)).child(f.kind))
-              .child(div().text_size(11).text_color(t.dim).truncate().child(`${f.file}${f.line ? `:${f.line}` : ""}`)))
-            .child(div().text_size(11).text_color(t.muted).child(f.detail))))
-        .when((a.findings ?? []).length > findings.length, (el2) =>
-          el2.child(div().text_size(11).text_color(t.dim).child(`…and ${a.findings.length - findings.length} more. Run \`shepherd inspect\` for the full list.`)))))
-      .child(installBar);
+        .children(groups.map(([cap, list]) => v_flex().gap(3)
+          .child(div().text_size(12).text_color(this.capColor(t, cap)).child(`${cap} · ${list.length} ${list.length === 1 ? "place" : "places"}`))
+          .children(list.slice(0, 3).map((f) =>
+            v_flex().gap(1).pl(8)
+              .child(div().text_size(12).text_color(t.muted).truncate().child(`${f.file}${f.line ? `:${f.line}` : ""}`))
+              .child(div().text_size(12).text_color(t.muted).child(f.detail))))
+          .when(list.length > 3, (el2) => el2.child(div().pl(8).text_size(12).text_color(t.muted).child(`…and ${list.length - 3} more`)))))
+        .child(div().text_size(12).text_color(t.muted).child("Run `shepherd inspect` in a terminal for every location."))));
+
+    const bar = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
+      .when(blocked, (el) => el.child(div().text_size(12).text_color(t.blocked).child("This package has validation errors and cannot be installed.")))
+      .when(!blocked && caps.length > 0, (el) => el
+        .child(div().text_size(12).text_color(t.muted).child(`To install, type ${a.name} below.`))
+        .child(Input.new(this.confirm).h(32)))
+      .when(!blocked, (el) => el.child(h_flex().gap(10).items_center()
+        .child(this.button(t, "do-install", `Install ${a.name}`, (cx) => this.install(cx), { primary: true, enabled: confirmed }))
+        .child(div().text_size(12).text_color(t.muted).child(`Pinned to ${short(a.commit_sha)} · no keybindings`))));
+
+    return { content, bar };
   }
 
   render(_cx) {
@@ -500,24 +561,25 @@ export default class ShepherdPanel extends View {
       ? `${r.total_packages} installed · ${r.drifted_packages} edited · ${r.updates_available} updates`
       : "";
 
+    const onInstalled = this.tab === "installed";
     return v_flex().size_full().bg(t.popover).text_size(13)
       .child(
-        h_flex().px(12).py(8).items_center().justify_between().border_b(1).border_color(t.border)
+        h_flex().flex_none().px(12).py(8).items_center().justify_between().border_b(1).border_color(t.border)
           .child(v_flex().gap(2)
             .child(div().font_semibold().text_color(t.foreground).child("Shepherd"))
-            .child(div().text_size(11).text_color(t.dim).child(summary)))
-          .child(h_flex().gap(4)
-            .child(this.tabButton(t, "tab-installed", "Installed", this.tab === "installed", (cx) => { this.tab = "installed"; cx.notify(); }))
-            .child(this.tabButton(t, "tab-browse", "Browse", this.tab === "browse", (cx) => this.openBrowse(cx)))
-            .child(div().id("refresh").px(8).py(4).rounded(4).text_size(12).text_color(t.muted).cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .on_click((_e, cx) => this.refresh(cx))
-              .child(this.loading ? "…" : "↻"))),
+            .child(div().text_size(12).text_color(t.muted).child(summary)))
+          .child(h_flex().gap(4).items_center()
+            .child(this.tabButton(t, "tab-installed", "Installed", onInstalled, (cx) => { this.tab = "installed"; cx.notify(); }))
+            .child(this.tabButton(t, "tab-browse", "Browse", this.tab === "browse", (cx) => this.openBrowse(cx)))),
       )
       .child(body)
-      .child(
-        div().px(12).py(6).border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
-          .child("Update, roll back and remove in a terminal: shepherd update --all · rollback · remove"),
-      );
+      .when(onInstalled, (el) => el.child(
+        h_flex().flex_none().px(12).py(6).gap(8).items_center().justify_between().border_t(1).border_color(t.border)
+          .child(div().text_size(12).text_color(t.muted).child("Update or remove in a terminal: shepherd update · remove"))
+          .child(div().id("refresh").px(8).py(4).rounded(4).text_size(12).text_color(t.foreground).cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.refresh(cx))
+            .child(this.loading ? "Refreshing…" : "Refresh")),
+      ));
   }
 }
