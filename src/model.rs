@@ -250,6 +250,8 @@ mod tests {
                 remote: "acme/herdr-packages".to_string(),
                 default_ref: Some("main".to_string()),
             }],
+            explain_command: None,
+            explain_allowed: None,
         };
 
         let encoded = toml::to_string_pretty(&cfg).expect("serialize config");

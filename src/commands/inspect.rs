@@ -88,7 +88,7 @@ pub struct InspectReport {
 }
 
 /// The agent's answer, with the command that produced it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExplanationOut {
     pub command: String,
     pub text: String,
@@ -98,18 +98,151 @@ pub struct ExplanationOut {
 }
 
 /// Execute `shepherd inspect <package>`.
-pub fn run(paths: &AppPaths, package: &str, json_output: bool) -> Result<()> {
-    let report = inspect_package(paths, package)?;
-    if json_output {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+/// Options for `inspect --explain`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExplainOpts {
+    pub enabled: bool,
+    /// Share OS and installed-package names with the agent.
+    pub context: bool,
+}
+
+pub fn run(paths: &AppPaths, package: &str, json_output: bool, explain: ExplainOpts) -> Result<()> {
+    // Check policy and configuration first, so a misconfigured --explain fails before any work.
+    let command = if explain.enabled {
+        Some(explain_command(paths)?)
     } else {
-        print_human(&report);
+        None
+    };
+    let mut report = inspect_package_with(paths, package, explain.enabled)?;
+
+    if json_output {
+        if let Some(command) = &command {
+            attach_explanation(paths, command, explain.context, &mut report, false);
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    print_human(&report);
+    if let Some(command) = &command {
+        attach_explanation(paths, command, explain.context, &mut report, true);
+        print_explanation(&report);
     }
     Ok(())
 }
 
+/// The user's explain command, after checking that policy allows it.
+fn explain_command(paths: &AppPaths) -> Result<String> {
+    use crate::error::ShepherdError;
+    let cfg = config::load_effective(paths.system_config_path.as_deref(), &paths.config_file())?;
+    if cfg.explain_allowed == Some(false) {
+        return Err(ShepherdError::ExplainUnavailable {
+            reason: "--explain is turned off by your administrator's policy".to_string(),
+        });
+    }
+    let Some(command) = cfg.explain_command.filter(|c| !c.trim().is_empty()) else {
+        return Err(ShepherdError::ExplainUnavailable {
+            reason: "--explain needs a local agent command. Set one, for example:\n  \
+                     shepherd config set explain_command 'claude -p --tools \"\"'\n  \
+                     shepherd config set explain_command 'agy --sandbox --print={prompt}'\n\
+                     The command runs without a shell. It gets the prompt on stdin, or in place of \
+                     {prompt} if that appears in an argument."
+                .to_string(),
+        });
+    };
+    crate::explain::split_command(&command)?;
+    Ok(command)
+}
+
+fn attach_explanation(
+    paths: &AppPaths,
+    command: &str,
+    context: bool,
+    report: &mut InspectReport,
+    announce: bool,
+) {
+    let machine = context.then(|| crate::explain::machine_context(paths));
+    let omitted = report.findings.len().saturating_sub(report.snippets.len());
+    let program = crate::explain::split_command(command)
+        .ok()
+        .and_then(|v| v.into_iter().next())
+        .map(|p| {
+            std::path::Path::new(&p)
+                .file_name()
+                .map_or(p.clone(), |n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    if announce {
+        let kb = report.snippets.iter().map(|s| s.code.len()).sum::<usize>() / 1024;
+        eprintln!(
+            "\nAsking `{program}` to explain this: it will receive about {} KB of the package's code{}. \
+             Ctrl-C to cancel.",
+            kb.max(1),
+            if context {
+                ", plus your OS and the names of your installed Herdr mods and layouts"
+            } else {
+                ""
+            },
+        );
+    }
+    match crate::explain::explain_report(
+        paths,
+        command,
+        report,
+        &report.snippets,
+        omitted,
+        machine.as_deref(),
+        crate::explain::DEFAULT_TIMEOUT,
+    ) {
+        Ok((ex, _)) => {
+            report.explanation = Some(ExplanationOut {
+                command: program,
+                text: ex.text,
+                cached: ex.cached,
+                ai_generated: true,
+            });
+        }
+        Err(err) => report.explain_error = Some(err.to_string()),
+    }
+}
+
+fn print_explanation(report: &InspectReport) {
+    println!();
+    if let Some(ex) = &report.explanation {
+        println!(
+            "{}",
+            style::bold(format!(
+                "Explanation (written by `{}`{})",
+                ex.command,
+                if ex.cached { ", from cache" } else { "" }
+            ))
+        );
+        println!(
+            "{}",
+            style::dim(
+                "AI-generated and can be wrong. The findings above are what the scanner saw."
+            )
+        );
+        for line in ex.text.lines() {
+            println!("  {line}");
+        }
+    } else if let Some(err) = &report.explain_error {
+        eprintln!("warning: could not explain this package: {err}");
+    }
+}
+
 /// Resolve `spec` and build an [`InspectReport`]. Never mutates `config.toml`.
 pub fn inspect_package(paths: &AppPaths, spec: &str) -> Result<InspectReport> {
+    inspect_package_with(paths, spec, false)
+}
+
+/// Like [`inspect_package`]; `with_snippets` also reads the code around each finding (for
+/// `--explain`), which must happen before the scratch checkout is removed.
+pub fn inspect_package_with(
+    paths: &AppPaths,
+    spec: &str,
+    with_snippets: bool,
+) -> Result<InspectReport> {
     let cfg = config::load_effective(paths.system_config_path.as_deref(), &paths.config_file())?;
     let resolved = resolve_package(paths, &cfg, spec, None, false)?;
 
@@ -118,12 +251,13 @@ pub fn inspect_package(paths: &AppPaths, spec: &str) -> Result<InspectReport> {
     } else {
         None
     };
-    build_report(resolved, inventory.as_ref())
+    build_report(resolved, inventory.as_ref(), with_snippets)
 }
 
 fn build_report(
     resolved: ResolvedPackage,
     inventory: Option<&ShippedInventory>,
+    with_snippets: bool,
 ) -> Result<InspectReport> {
     let pkg = &resolved.package;
     let root = &resolved.repo_root;
@@ -154,6 +288,11 @@ fn build_report(
         .count();
     let warning_count = issues.len() - error_count;
 
+    let (snippets, _) = if with_snippets {
+        crate::explain::collect_snippets(root, &findings)
+    } else {
+        (Vec::new(), 0)
+    };
     Ok(InspectReport {
         name: pkg.name.clone(),
         kind: pkg.kind,
@@ -175,6 +314,9 @@ fn build_report(
         warning_count,
         capabilities,
         findings,
+        snippets,
+        explanation: None,
+        explain_error: None,
     })
 }
 

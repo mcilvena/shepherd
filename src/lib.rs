@@ -72,7 +72,19 @@ pub fn run(cli: Cli) -> Result<()> {
             refresh,
             cli.json,
         ),
-        Commands::Inspect { package } => commands::inspect::run(&paths, &package, cli.json),
+        Commands::Inspect {
+            package,
+            explain,
+            explain_context,
+        } => commands::inspect::run(
+            &paths,
+            &package,
+            cli.json,
+            commands::inspect::ExplainOpts {
+                enabled: explain,
+                context: explain_context,
+            },
+        ),
         Commands::Install {
             package,
             install_as,

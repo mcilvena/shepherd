@@ -339,6 +339,8 @@ mod tests {
                 remote: "acme/herdr-packages".to_string(),
                 default_ref: Some("main".to_string()),
             }],
+            explain_command: None,
+            explain_allowed: None,
         };
 
         save(&path, &cfg).expect("save config");
@@ -361,6 +363,8 @@ mod tests {
             ("allowed-orgs", ConfigKey::AllowedOrgs),
             ("allowed_repos", ConfigKey::AllowedRepos),
             ("allowed-repos", ConfigKey::AllowedRepos),
+            ("explain_command", ConfigKey::ExplainCommand),
+            ("explain-command", ConfigKey::ExplainCommand),
         ] {
             assert_eq!(ConfigKey::from_str(raw).expect("valid key"), expected);
         }
@@ -442,6 +446,8 @@ mod tests {
                 remote: "acme/corp-herdr".to_string(),
                 default_ref: Some("main".to_string()),
             }],
+            explain_command: None,
+            explain_allowed: None,
         };
         save(&system_path, &system_cfg).expect("save system");
 
@@ -464,6 +470,8 @@ mod tests {
                     default_ref: None,
                 },
             ],
+            explain_command: None,
+            explain_allowed: None,
         };
         save(&user_path, &user_cfg).expect("save user");
 
@@ -515,5 +523,34 @@ mod tests {
         fs::write(&managed, "this is = not [valid toml").unwrap();
         fs::write(&user, "version = 1\n").unwrap();
         assert!(load_effective_with_managed(Some(&managed), None, &user).is_err());
+    }
+
+    #[test]
+    fn explain_policy_cannot_be_reenabled_by_the_user() {
+        let system = Config {
+            explain_allowed: Some(false),
+            ..Config::default()
+        };
+        let user = Config {
+            explain_allowed: Some(true),
+            explain_command: Some("claude -p".to_string()),
+            ..Config::default()
+        };
+        let merged = merge_configs(system, user);
+        assert_eq!(merged.explain_allowed, Some(false));
+        assert_eq!(merged.explain_command.as_deref(), Some("claude -p"));
+
+        let managed = Config {
+            explain_command: Some("managed-agent".to_string()),
+            ..Config::default()
+        };
+        let base = Config {
+            explain_command: Some("mine".to_string()),
+            ..Config::default()
+        };
+        assert_eq!(
+            merge_managed(base, managed).explain_command.as_deref(),
+            Some("managed-agent")
+        );
     }
 }
