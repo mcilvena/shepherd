@@ -74,6 +74,24 @@ pub struct InspectReport {
     pub warning_count: usize,
     pub capabilities: Vec<CapabilityKind>,
     pub findings: Vec<CapabilityFinding>,
+    /// Code around findings, kept only for `--explain` and never serialised.
+    #[serde(skip)]
+    pub snippets: Vec<crate::explain::Snippet>,
+    /// Plain-language explanation from the user's local agent (`--explain`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<ExplanationOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain_error: Option<String>,
+}
+
+/// The agent's answer, with the command that produced it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExplanationOut {
+    pub command: String,
+    pub text: String,
+    pub cached: bool,
+    /// Always `true`: the text is advice from a model, not a scanner result.
+    pub ai_generated: bool,
 }
 
 /// Execute `shepherd inspect <package>`.

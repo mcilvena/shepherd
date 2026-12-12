@@ -140,6 +140,10 @@ pub enum ShepherdError {
     #[error("{reason}")]
     GalleryUnavailable { reason: String },
 
+    /// `inspect --explain` is off, not configured, or the local agent failed.
+    #[error("{reason}")]
+    ExplainUnavailable { reason: String },
+
     /// Filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

@@ -92,6 +92,15 @@ pub struct Config {
     /// Optional repo allowlist (`owner/repo`); when non-empty, only these repos are permitted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_repos: Vec<String>,
+    /// Opt-in: a local agent command used by `inspect --explain` (e.g. `claude -p --tools ""`).
+    /// Whitespace-separated, run without a shell. `{prompt}` in an argument is replaced by the
+    /// prompt; otherwise the prompt is written to the command's stdin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain_command: Option<String>,
+    /// Policy switch for administrators: `false` in the managed system file turns `--explain`
+    /// off, whatever the user configures. Unset means allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain_allowed: Option<bool>,
     #[serde(default)]
     pub repos: Vec<RepoSource>,
 }
@@ -105,6 +114,8 @@ impl Default for Config {
             git_protocol: None,
             allowed_orgs: Vec::new(),
             allowed_repos: Vec::new(),
+            explain_command: None,
+            explain_allowed: None,
             repos: Vec::new(),
         }
     }

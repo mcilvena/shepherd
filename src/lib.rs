@@ -7,6 +7,7 @@ pub mod config;
 pub mod discovery;
 pub mod drift;
 pub mod error;
+pub mod explain;
 pub mod gallery;
 pub mod git;
 pub mod herdr;

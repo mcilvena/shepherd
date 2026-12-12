@@ -13,6 +13,7 @@ pub enum ConfigKey {
     GitProtocol,
     AllowedOrgs,
     AllowedRepos,
+    ExplainCommand,
 }
 
 impl ConfigKey {
@@ -23,6 +24,7 @@ impl ConfigKey {
         Self::GitProtocol,
         Self::AllowedOrgs,
         Self::AllowedRepos,
+        Self::ExplainCommand,
     ];
 
     /// Canonical TOML key name.
@@ -33,6 +35,7 @@ impl ConfigKey {
             Self::GitProtocol => "git_protocol",
             Self::AllowedOrgs => "allowed_orgs",
             Self::AllowedRepos => "allowed_repos",
+            Self::ExplainCommand => "explain_command",
         }
     }
 
@@ -56,6 +59,7 @@ impl FromStr for ConfigKey {
             "git_protocol" | "git-protocol" => Ok(Self::GitProtocol),
             "allowed_orgs" | "allowed-orgs" => Ok(Self::AllowedOrgs),
             "allowed_repos" | "allowed-repos" => Ok(Self::AllowedRepos),
+            "explain_command" | "explain-command" => Ok(Self::ExplainCommand),
             other => Err(ShepherdError::UnknownConfigKey {
                 key: other.to_string(),
                 valid_keys: Self::valid_keys_list(),
@@ -145,6 +149,8 @@ fn merge_managed(base: Config, managed: Config) -> Config {
         } else {
             managed.allowed_repos
         },
+        explain_command: managed.explain_command.or(base.explain_command),
+        explain_allowed: managed.explain_allowed.or(base.explain_allowed),
         repos,
     }
 }
@@ -178,6 +184,12 @@ fn merge_configs(system: Config, user: Config) -> Config {
         git_protocol: user.git_protocol.or(system.git_protocol),
         allowed_orgs,
         allowed_repos,
+        explain_command: user.explain_command.or(system.explain_command),
+        // A system-level `false` cannot be switched back on by the user.
+        explain_allowed: match system.explain_allowed {
+            Some(false) => Some(false),
+            _ => user.explain_allowed.or(system.explain_allowed),
+        },
         repos,
     }
 }
@@ -243,6 +255,7 @@ impl Config {
             ConfigKey::AllowedRepos => {
                 (!self.allowed_repos.is_empty()).then(|| self.allowed_repos.join(","))
             }
+            ConfigKey::ExplainCommand => self.explain_command.clone(),
         }
     }
 
@@ -272,6 +285,9 @@ impl Config {
             ConfigKey::AllowedRepos => {
                 self.allowed_repos = parse_csv_list(key, trimmed)?;
             }
+            ConfigKey::ExplainCommand => {
+                self.explain_command = Some(trimmed.to_string());
+            }
         }
         Ok(())
     }
@@ -284,6 +300,7 @@ impl Config {
             ConfigKey::GitProtocol => self.git_protocol = None,
             ConfigKey::AllowedOrgs => self.allowed_orgs.clear(),
             ConfigKey::AllowedRepos => self.allowed_repos.clear(),
+            ConfigKey::ExplainCommand => self.explain_command = None,
         }
     }
 }
