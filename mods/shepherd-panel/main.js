@@ -330,8 +330,7 @@ export default class ShepherdPanel extends View {
             .child(this.badge(t, c.kind, t.muted))
             .child(div().text_size(12).text_color(t.muted).child(`★ ${fmtStars(c.stars)}`))),
       )
-      .child(div().text_size(12).text_color(t.muted).child(`by ${c.owner}`))
-      .when(Boolean(c.blurb), (el) => el.child(div().text_size(12).text_color(t.muted).truncate().child(c.blurb)));
+      .child(div().text_size(12).text_color(t.muted).truncate().child(c.blurb ? `${c.owner} · ${c.blurb}` : c.owner));
   }
 
   // ---- screens -----------------------------------------------------------------------------
@@ -454,7 +453,7 @@ export default class ShepherdPanel extends View {
     return v_flex().id("error").flex_1().overflow_y_scrollbar().p(12).gap(10)
       .child(v_flex().gap(4)
         .child(div().font_semibold().text_color(t.blocked).child(auditFailed ? "Could not audit this package" : "Install failed"))
-        .child(div().text_size(12).text_color(t.done).child(
+        .child(div().text_size(12).text_color(t.muted).child(
           auditFailed ? "Nothing was installed. An audit only reads the package." : "Check Installed to see whether anything was added.")))
       .child(div().text_color(t.foreground).child(this.friendly(d.error, d.failedStep)))
       .child(h_flex().gap(8)
