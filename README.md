@@ -54,7 +54,7 @@ Paste any herdr.dev gallery URL, or use `owner/repo`:
 ```sh
 shepherd inspect herdr.dev/layouts/herdrdev/pasture      # audit first
 shepherd install herdr.dev/layouts/herdrdev/pasture      # install, tracked in a lockfile
-shepherd install isaacin42/herdr-layouts:orrery          # one package from a collection repo
+shepherd install munza/herdr-mods:better-changes      # one package from a collection repo
 shepherd status                                          # what's installed, what drifted
 shepherd update --all                                    # update, with backups
 shepherd rollback pasture                                # undo the last update
