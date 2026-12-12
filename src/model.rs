@@ -159,6 +159,10 @@ pub struct CapabilityFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
     pub detail: String,
+    /// The call as written in the source, arguments included (`exec("git", ["status"])`), when it
+    /// can be read statically. Untrusted text from the package: sanitised and length-capped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 /// Tracked file and its SHA-256 digest for local drift detection.

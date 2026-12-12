@@ -355,6 +355,9 @@ fn print_human(report: &InspectReport) {
                 style::dim(location),
                 f.detail
             );
+            if let Some(ev) = &f.evidence {
+                println!("      {} {ev}", style::dim("as written:"));
+            }
         }
     }
 }
