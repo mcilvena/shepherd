@@ -186,7 +186,7 @@ shepherd config path|init|show|get|set|unset
 
 Output is color-coded in a terminal (green for clean and success, yellow for updates and warnings, red for drift, errors and risky capabilities such as `exec`). Colors turn off automatically when piped or with `--json`, and respect `NO_COLOR`.
 
-Package identifiers: `name` (from `default_repo`), `alias/name`, `owner/repo:name`, a full Git URL, or a `herdr.dev/{layouts,mods}/…` URL. Add `--json` to any command for machine-readable output.
+Package identifiers: `name` (from `default_repo`), `alias/name`, `owner/repo:name`, a full Git URL, a `herdr.dev/{layouts,mods}/…` URL, or a GitHub folder link copied from your browser (`https://github.com/owner/repo/tree/main/path/to/package`). In a folder link the first segment after `tree/` is the ref, so for a branch name containing `/` use `--ref`, which also overrides the link's ref. Add `--json` to any command for machine-readable output.
 
 ## Development
 

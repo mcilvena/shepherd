@@ -51,7 +51,7 @@ Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `h
 - **Addressing**:
   - Bare `<pkg>` resolves against `default_repo` (or unambiguously across configured `repos`).
   - `<alias>/<pkg>` targets a configured repository alias.
-  - Ad-hoc `owner/repo`, `owner/repo:<pkg>`, full GitHub URLs, and `herdr.dev/{layouts,mods}/<owner>/<name>` work directly without `repo add`.
+  - Ad-hoc `owner/repo`, `owner/repo:<pkg>`, full GitHub URLs, GitHub `…/tree/<ref>/<folder>` browser links (strict parse: https, the configured host, plain segments; the folder is selected like a nested gallery package), and `herdr.dev/{layouts,mods}/<owner>/<name>` work directly without `repo add`.
 - **Hybrid `git` + optional `gh` adapter**:
   - `git` CLI handles cloning, fetching, and checkout/pinning of branches, tags, and commit SHAs into `~/.cache/shepherd/repos/`.
   - `github_host` (default `github.com`) and `git_protocol` (`ssh` | `https`, default `ssh`) configure shorthand expansion for GHES and corporate environments.
