@@ -6,7 +6,7 @@
 // checksums and the lockfile. The panel adds two safety rules of its own:
 //   * the Install button only exists after the audit has loaded, and the install is pinned to the
 //     exact commit that was audited (`--ref <sha>`);
-//   * a package that uses any capability (exec, filesystem, ...) needs its name typed to confirm.
+//   * the audit, with every capability and where it happens, is on screen right above the button.
 // Keybindings are never merged from here (`--no-keys`); use the terminal to review those.
 //
 // NOTHING INSTALLS UNLESS YOU CLICK "Install". Opening a package only runs `shepherd inspect`
@@ -77,7 +77,6 @@ export default class ShepherdPanel extends View {
 
     this.detail = null; // { spec, title, stage, audit, error, result }
     this.search = null;
-    this.confirm = null;
 
     if (checking()) {
       // `herdr-app check` renders with no host; keep the state objects out of it.
@@ -85,10 +84,8 @@ export default class ShepherdPanel extends View {
     }
 
     this.search = InputState.new({ placeholder: "Search the gallery, or paste herdr.dev/… or owner/repo" });
-    this.confirm = InputState.new({ placeholder: "package name" });
     this.search.on("change", (_e, cx) => this.scheduleSearch(cx));
     this.search.on("submit", (_e, cx) => this.runSearch(cx));
-    this.confirm.on("change", (_e, cx) => cx.notify());
 
     const demo = props()?.demo;
     if (demo) {
@@ -210,7 +207,6 @@ export default class ShepherdPanel extends View {
       return;
     }
     this.detail = { spec, title, stage: "auditing", audit: null, error: null, result: null };
-    this.confirm.set_value("");
     cx.notify();
     cx.spawn(async (cx) => {
       const d = this.detail;
@@ -236,19 +232,11 @@ export default class ShepherdPanel extends View {
     });
   }
 
-  needsConfirm(audit) {
-    return (audit.capabilities ?? []).length > 0;
-  }
-
-  confirmed(d) {
-    return !this.needsConfirm(d.audit) || this.confirm.value().trim() === d.audit.name;
-  }
-
   install(cx) {
     const d = this.detail;
     if (!d || d.stage !== "audit" || !d.audit || d.audit.error_count > 0) return;
     const sha = d.audit.commit_sha;
-    if (!SHA_RE.test(sha) || !SPEC_RE.test(d.spec) || !this.confirmed(d)) return;
+    if (!SHA_RE.test(sha) || !SPEC_RE.test(d.spec)) return;
     d.stage = "installing";
     cx.notify();
     cx.spawn(async (cx) => {
@@ -493,7 +481,6 @@ export default class ShepherdPanel extends View {
     const a = d.audit;
     const caps = a.capabilities ?? [];
     const blocked = a.error_count > 0;
-    const confirmed = this.confirmed(d);
     const risky = caps.some((c) => RISKY.has(c));
     const all = a.findings ?? [];
 
@@ -542,11 +529,8 @@ export default class ShepherdPanel extends View {
 
     const bar = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
       .when(blocked, (el) => el.child(div().text_size(12).text_color(t.blocked).child("This package has validation errors and cannot be installed.")))
-      .when(!blocked && caps.length > 0, (el) => el
-        .child(div().text_size(12).text_color(t.muted).child(`To enable Install, type the name: ${a.name}`))
-        .child(this.field(t, Input.new(this.confirm).h(30))))
       .when(!blocked, (el) => el.child(h_flex().gap(10).items_center()
-        .child(this.button(t, "do-install", `Install ${a.name}`, (cx) => this.install(cx), { primary: true, enabled: confirmed }))
+        .child(this.button(t, "do-install", `Install ${a.name}`, (cx) => this.install(cx), { primary: true }))
         .child(div().text_size(12).text_color(t.muted).child(`Pinned to ${short(a.commit_sha)} · no keybindings`))));
 
     return { content, bar };

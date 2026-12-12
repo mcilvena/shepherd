@@ -96,7 +96,7 @@ shepherd install mcilvena/shepherd
 
 - **Installed:** your packages, local edits and available updates.
 - **Browse:** search the herdr.dev gallery (or paste a gallery link or `owner/repo`) and open any entry.
-- **Audit, then install:** the panel shows every capability the package uses and where, before anything is installed. The install is pinned to the exact commit you reviewed, and a package that uses any capability needs its name typed to confirm.
+- **Audit, then install:** the panel shows every capability the package uses and where, before anything is installed. The install is pinned to the exact commit you reviewed. Install is one click, and only that click installs anything.
 
 The panel runs the same `shepherd` commands you would, so your organization's allowlist applies. Entries your policy would refuse are hidden. Keybindings are never merged from the panel; update, rollback and remove stay in the terminal.
 
