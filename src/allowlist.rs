@@ -246,7 +246,7 @@ fn parse_herdr_dev_path(path: &str) -> Option<NormalizedRepo> {
     }
 
     let owner = validate_segment(segments[1])?;
-    let repo_raw = strip_dot_git(segments[2]);
+    let (repo_raw, _) = split_gallery_slug(strip_dot_git(segments[2]));
     let repo = validate_segment(repo_raw)?;
 
     Some(NormalizedRepo {
@@ -254,6 +254,38 @@ fn parse_herdr_dev_path(path: &str) -> Option<NormalizedRepo> {
         owner: owner.to_ascii_lowercase(),
         repo: repo.to_ascii_lowercase(),
     })
+}
+
+/// Split a herdr.dev gallery slug into `(repo, package)`.
+///
+/// Collection repositories are published as `<repo>--<package>`
+/// (e.g. `herdr-layouts--orrery` is the `orrery` package in `herdr-layouts`).
+fn split_gallery_slug(slug: &str) -> (&str, Option<&str>) {
+    match slug.split_once("--") {
+        Some((repo, pkg)) if !repo.is_empty() && !pkg.is_empty() => (repo, Some(pkg)),
+        _ => (slug, None),
+    }
+}
+
+/// Whether `remote` is a herdr.dev gallery reference (`herdr.dev/{layouts,mods}/<owner>/<slug>`).
+pub fn is_herdr_dev_remote(remote: &str) -> bool {
+    parse_github_repo(remote).is_some_and(|r| r.host.as_deref() == Some("herdr.dev"))
+}
+
+/// The package selector encoded in a gallery slug (`<repo>--<package>`), if any.
+pub fn herdr_dev_package_hint(remote: &str) -> Option<String> {
+    let trimmed = remote.trim();
+    let rest = trimmed
+        .split_once("://")
+        .map_or(trimmed, |(_, after)| after);
+    let path = strip_prefix_ignore_ascii_case(rest, "herdr.dev/")?;
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if segments.len() != 3 {
+        return None;
+    }
+    split_gallery_slug(strip_dot_git(segments[2]))
+        .1
+        .map(str::to_string)
 }
 
 fn split_owner_repo(path: &str) -> Option<(String, String)> {
@@ -321,6 +353,22 @@ fn is_windows_drive(left: &str, right: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gallery_slug_with_double_dash_selects_package_in_repo() {
+        let r = parse_github_repo("herdr.dev/layouts/isaacin42/herdr-layouts--orrery").unwrap();
+        assert_eq!(
+            (r.owner.as_str(), r.repo.as_str()),
+            ("isaacin42", "herdr-layouts")
+        );
+        assert_eq!(
+            herdr_dev_package_hint("https://herdr.dev/layouts/isaacin42/herdr-layouts--orrery/"),
+            Some("orrery".to_string())
+        );
+        assert_eq!(herdr_dev_package_hint("herdr.dev/mods/acme/pr-panel"), None);
+        assert!(is_herdr_dev_remote("herdr.dev/mods/acme/pr-panel"));
+        assert!(!is_herdr_dev_remote("acme/pr-panel"));
+    }
+
     use tempfile::TempDir;
 
     use super::*;

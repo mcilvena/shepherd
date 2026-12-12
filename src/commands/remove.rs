@@ -1,5 +1,8 @@
 //! `shepherd remove`: safely uninstall a Shepherd-managed layout or mod.
 
+use crate::style;
+use anstream::eprintln;
+use anstream::println;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -392,26 +395,41 @@ fn print_human(report: &RemoveReport) {
         "Removed"
     };
     let describe = |p: &RemovedPackage| {
-        println!("{verb} {} '{}'", p.kind, p.installed_as);
+        println!(
+            "{} {} '{}'",
+            if report.dry_run {
+                style::yellow(style::bold(verb))
+            } else {
+                style::green(style::bold(verb))
+            },
+            p.kind,
+            style::name(&p.installed_as)
+        );
         for f in &p.files {
-            println!("  - {}", f.display());
+            println!("  {} {}", style::red("-"), f.display());
         }
         for f in &p.drifted_files {
-            println!("  ! drifted: {}", f.display());
+            println!("  {} {}", style::yellow("! drifted:"), f.display());
         }
     };
     describe(&report.target);
     if !report.pruned.is_empty() {
-        println!("Pruned orphaned dependencies:");
+        println!("{}", style::bold("Pruned orphaned dependencies:"));
         for p in &report.pruned {
             describe(p);
         }
     }
     if !report.keybindings.is_empty() {
         if report.dry_run {
-            println!("Keybindings to remove:");
+            println!("{}", style::bold("Keybindings to remove:"));
             for k in &report.keybindings {
-                println!("  - [{}] {} = {}", k.section, k.key, k.action);
+                println!(
+                    "  {} [{}] {} = {}",
+                    style::red("-"),
+                    k.section,
+                    k.key,
+                    k.action
+                );
             }
         } else {
             println!(
@@ -427,9 +445,9 @@ fn print_human(report: &RemoveReport) {
         );
     }
     for s in &report.snapshots {
-        println!("Backup snapshot: {}", s.display());
+        println!("{} {}", style::dim("Backup snapshot:"), s.display());
     }
     for w in &report.warnings {
-        eprintln!("warning: {w}");
+        eprintln!("{} {w}", style::yellow("warning:"));
     }
 }

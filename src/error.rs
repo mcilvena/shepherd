@@ -38,10 +38,6 @@ pub enum ShepherdError {
     #[error("git command failed ({command}): {stderr}")]
     GitFailed { command: String, stderr: String },
 
-    /// Subcommand is scaffolded but not yet implemented.
-    #[error("command '{command}' is not yet implemented")]
-    NotImplemented { command: &'static str },
-
     /// Config file already exists when running `config init` without `--force`.
     #[error("config file already exists at {0} (use --force to overwrite)")]
     ConfigAlreadyExists(PathBuf),
@@ -116,6 +112,10 @@ pub enum ShepherdError {
     /// User declined an interactive confirmation prompt.
     #[error("operation cancelled: {reason}")]
     Cancelled { reason: String },
+
+    /// No local layout or mod with this name exists in Herdr home.
+    #[error("no local layout or mod named '{name}' in Herdr home")]
+    LocalNotFound { name: String },
 
     /// Requested installed package was not found in `lock.toml`.
     #[error("package '{package}' is not installed")]

@@ -10,6 +10,7 @@ use crate::commands::repo_init::validate_package_name;
 use crate::commands::scratch::ScratchDir;
 use crate::discovery::{self, RepoDiscovery};
 use crate::error::{Result, ShepherdError};
+use crate::gallery;
 use crate::git::{self, GitClient};
 use crate::model::{Config, DiscoveredPackage, PackageKind, RepoSource};
 use crate::paths::AppPaths;
@@ -81,6 +82,14 @@ pub fn parse_package_spec(raw: &str, cfg: &Config) -> Result<PackageSpec> {
         });
     }
 
+    // `herdr.dev/<kind>/<owner>/<repo>--<package>` selects `<package>` inside `<repo>`.
+    if allowlist::is_herdr_dev_remote(trimmed) {
+        return Ok(PackageSpec::AdHoc {
+            remote: trimmed.to_string(),
+            package: allowlist::herdr_dev_package_hint(trimmed),
+        });
+    }
+
     let (remote, package) = split_package_suffix(trimmed);
     if let Some(pkg) = package {
         validate_package_name(pkg)?;
@@ -132,8 +141,22 @@ pub(crate) fn resolve_package(
             enforce_allowlist_on_configured,
         ),
         PackageSpec::AdHoc { remote, package } => {
-            let (resolved, found) = clone_ad_hoc(cfg, &remote, normalized_ref)?;
-            select_ad_hoc_package(resolved, found, &remote, package.as_deref())
+            match clone_ad_hoc(cfg, &remote, normalized_ref) {
+                Ok((resolved, found)) => {
+                    select_ad_hoc_package(resolved, found, &remote, package.as_deref())
+                }
+                // Gallery slugs that name the package instead of the repo: follow the page's
+                // "View on GitHub" link to the real source.
+                Err(err) if allowlist::is_herdr_dev_remote(&remote) && package.is_none() => {
+                    let Some(src) = gallery::lookup(&remote) else {
+                        return Err(err);
+                    };
+                    let real = format!("{}/{}", src.owner, src.repo);
+                    let (resolved, found) = clone_ad_hoc(cfg, &real, normalized_ref)?;
+                    select_ad_hoc_package(resolved, found, &real, src.package.as_deref())
+                }
+                Err(err) => Err(err),
+            }
         }
     }
 }
@@ -371,11 +394,14 @@ fn clone_ad_hoc(
     git_ref: Option<&str>,
 ) -> Result<(ResolvedPackage, RepoDiscovery)> {
     allowlist::check_remote_allowed(remote, cfg)?;
-    let resolved_remote = git::expand_remote(
-        remote,
-        cfg.effective_github_host(),
-        cfg.effective_git_protocol(),
-    );
+    // Gallery entries are public: default to HTTPS so a fresh machine without GitHub SSH
+    // keys can install them, unless the user chose a protocol explicitly.
+    let protocol = match cfg.git_protocol {
+        Some(p) => p,
+        None if allowlist::is_herdr_dev_remote(remote) => crate::model::GitProtocol::Https,
+        None => cfg.effective_git_protocol(),
+    };
+    let resolved_remote = git::expand_remote(remote, cfg.effective_github_host(), protocol);
     let scratch = ScratchDir::new("resolve")?;
     let repo_root = scratch.path().join("repo");
     GitClient::clone_repo(&resolved_remote, &repo_root, git_ref)?;

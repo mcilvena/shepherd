@@ -1,5 +1,7 @@
 //! `shepherd rollback <package>`: restore a package from its most recent backup snapshot.
 
+use crate::style;
+use anstream::println;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -161,19 +163,28 @@ fn print_human(report: &RollbackReport) {
         .as_deref()
         .map_or_else(|| "removed".to_string(), |s| short_sha(s).to_string());
     println!(
-        "{verb} {} '{}': {} -> {} (snapshot reason: {})",
+        "{} {} '{}': {} -> {} {}",
+        if report.dry_run {
+            style::yellow(style::bold(verb))
+        } else {
+            style::green(style::bold(verb))
+        },
         report.kind,
-        report.installed_as,
-        current,
-        short_sha(&report.restored_commit_sha),
-        report.snapshot_reason
+        style::name(&report.installed_as),
+        style::dim(current),
+        style::cyan(short_sha(&report.restored_commit_sha)),
+        style::dim(format!("(snapshot reason: {})", report.snapshot_reason))
     );
-    println!("  snapshot: {}", report.snapshot_dir.display());
+    println!(
+        "  {} {}",
+        style::dim("snapshot:"),
+        report.snapshot_dir.display()
+    );
     for f in &report.restored_files {
-        println!("  restore {}", f.display());
+        println!("  {} {}", style::green("restore"), f.display());
     }
     for f in &report.removed_files {
-        println!("  remove  {}", f.display());
+        println!("  {}  {}", style::red("remove"), f.display());
     }
     if report.keys_removed > 0 || report.keys_restored > 0 {
         println!(
