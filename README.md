@@ -188,6 +188,8 @@ Output is color-coded in a terminal (green for clean and success, yellow for upd
 
 ### Plain-language explanations (opt-in)
 
+In the panel, the audit screen shows an **Explain in plain language** button for packages with capabilities. It runs the same command only when you click it.
+
 `shepherd inspect --explain <package>` asks a local agent you choose to explain what the findings mean in plain language. Shepherd never talks to a model itself and does nothing until you set a command:
 
 ```sh

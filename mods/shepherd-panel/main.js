@@ -246,7 +246,7 @@ export default class ShepherdPanel extends View {
       cx.notify();
       return;
     }
-    this.detail = { spec, title, stage: "auditing", audit: null, error: null, result: null };
+    this.detail = { spec, title, stage: "auditing", audit: null, error: null, result: null, explain: null };
     cx.notify();
     cx.spawn(async (cx) => {
       const d = this.detail;
@@ -306,6 +306,59 @@ export default class ShepherdPanel extends View {
 
   // Removal runs only from the confirm button in the row (see installedRow). Packages with local
   // edits are never offered here: deleting those needs `--force`, which stays a terminal decision.
+  // Ask the user's own local agent (the `explain_command` they set) to explain the audit. Only the
+  // Explain button calls this; it never runs on its own, and it installs nothing.
+  explain(cx) {
+    const d = this.detail;
+    if (!d || d.stage !== "audit" || !d.audit || (d.explain && d.explain.state === "running")) return;
+    d.explain = { state: "running" };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await this.shepherd(["inspect", "--explain", "--json", d.spec], 240_000);
+        if (this.detail !== d) return;
+        if (r.code !== 0) {
+          d.explain = { state: "error", error: this.failure(r) };
+        } else {
+          const rep = JSON.parse(r.stdout);
+          if (rep.commit_sha !== d.audit.commit_sha) {
+            d.explain = { state: "error", error: "The package changed since it was audited. Go back and audit it again." };
+          } else if (rep.explanation && typeof rep.explanation.text === "string") {
+            d.explain = { state: "done", text: rep.explanation.text, agent: String(rep.explanation.command ?? "your agent"), cached: rep.explanation.cached === true };
+          } else {
+            d.explain = { state: "error", error: String(rep.explain_error ?? "The agent returned nothing.") };
+          }
+        }
+      } catch (e) {
+        if (this.detail === d) d.explain = { state: "error", error: String(e) };
+      }
+      cx.notify();
+    });
+  }
+
+  explainBox(t, d) {
+    const ex = d.explain;
+    if (!ex) {
+      return v_flex().gap(4)
+        .child(this.button(t, "do-explain", "Explain in plain language", (cx) => this.explain(cx)))
+        .child(div().text_size(12).text_color(t.muted)
+          .child("Sends short excerpts of this package's code to the agent you set as explain_command. Off until you set one."));
+    }
+    if (ex.state === "running") {
+      return div().text_size(12).text_color(t.muted).child("Asking your agent… this can take up to a minute.");
+    }
+    if (ex.state === "error") {
+      return v_flex().gap(4)
+        .child(div().text_size(12).text_color(t.muted).child(`Could not explain: ${ex.error}`))
+        .child(this.button(t, "retry-explain", "Try again", (cx) => { d.explain = null; cx.notify(); }));
+    }
+    return v_flex().gap(4).p(10).rounded(6).border(1).border_color(t.border)
+      .child(div().text_size(12).font_semibold().text_color(t.foreground)
+        .child(`Explained by ${ex.agent}${ex.cached ? " (cached)" : ""}`))
+      .child(div().text_size(12).text_color(t.muted).child("AI-written and can be wrong. The findings in this view are what the scanner saw."))
+      .children(ex.text.split("\n").map((line) => div().text_size(12).text_color(t.foreground).child(line === "" ? " " : line)));
+  }
+
   remove(cx) {
     const rm = this.removal;
     if (!rm || rm.stage !== "confirm" || !NAME_RE.test(rm.name)) return;
@@ -612,6 +665,7 @@ export default class ShepherdPanel extends View {
       .when(Boolean(openingInfo(a)), (el) => el.child(div().text_size(12).text_color(t.muted)
         .child(`How it opens: ${openingInfo(a).text}`)))
       .child(riskBox)
+      .when(!blocked && caps.length > 0, (el) => el.child(this.explainBox(t, d)))
       .when((a.issues ?? []).length > 0, (el) => el.child(v_flex().gap(3)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Validation"))
         .children(a.issues.map((i) =>

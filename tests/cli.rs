@@ -175,6 +175,26 @@ fn panel_only_installs_from_the_install_button() {
         "install() must only be reachable from the Install button: {}",
         calls[0]
     );
+    // Explaining (which sends code to the user's agent) is likewise one click, never automatic.
+    assert_eq!(
+        src.matches("\"--explain\"").count(),
+        1,
+        "the panel must have a single `--explain` call"
+    );
+    let ex_calls: Vec<&str> = src
+        .lines()
+        .filter(|l| l.contains("this.explain("))
+        .collect();
+    assert_eq!(
+        ex_calls.len(),
+        1,
+        "explain() must have a single caller: {ex_calls:?}"
+    );
+    assert!(
+        ex_calls[0].contains("\"do-explain\""),
+        "explain() must only be reachable from the Explain button: {}",
+        ex_calls[0]
+    );
     // No timers or key handlers may start it.
     for banned in [
         "on(\"submit\", (_e, cx) => this.install",
