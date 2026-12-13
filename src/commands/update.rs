@@ -1112,6 +1112,9 @@ fn confirm_capabilities(
             style::dim(location),
             finding.detail
         );
+        if let Some(ev) = &finding.evidence {
+            eprintln!("      {} {ev}", style::dim("as written:"));
+        }
     }
     if json_output || !io::stdin().is_terminal() {
         return Err(ShepherdError::ConfirmationRequired {

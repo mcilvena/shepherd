@@ -202,6 +202,17 @@ fn push_finding(
     line: Option<usize>,
     detail: String,
 ) {
+    push_finding_with(findings, kind, file, line, detail, None);
+}
+
+fn push_finding_with(
+    findings: &mut Vec<CapabilityFinding>,
+    kind: CapabilityKind,
+    file: &Path,
+    line: Option<usize>,
+    detail: String,
+    evidence: Option<String>,
+) {
     if findings
         .iter()
         .any(|f| f.kind == kind && f.file == file && f.line == line)
@@ -213,7 +224,96 @@ fn push_finding(
         file: file.to_path_buf(),
         line,
         detail,
+        evidence,
     });
+}
+
+const MAX_EVIDENCE_CHARS: usize = 200;
+const MAX_EVIDENCE_SCAN: usize = 800;
+
+/// The call that starts at `offset` in `code`, as written: `exec("git", ["status"])`.
+///
+/// `code` has comments blanked but string literals intact. Returns `None` when there is no
+/// call there or its parentheses do not balance within a small window. The result comes from
+/// an untrusted package, so control characters (terminal escapes) and bidirectional-override
+/// characters (which can make text display differently from what it says) are removed, and
+/// the length is capped.
+fn call_evidence(code: &str, offset: usize) -> Option<String> {
+    let tail = code.get(offset..)?;
+    let open = tail.find('(')?;
+    let callee = tail[..open].trim();
+    let callee_ok = !callee.is_empty()
+        && callee.len() <= 64
+        && callee
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | ' '));
+    if !callee_ok {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = None;
+    for (n, (i, c)) in tail[open..].char_indices().enumerate() {
+        if n > MAX_EVIDENCE_SCAN {
+            break;
+        }
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = Some(open + i + c.len_utf8());
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let call = format!("{callee}{}", &tail[open..end?]);
+    let cleaned: String = call
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .collect();
+    let mut out = String::new();
+    let mut last_space = false;
+    for c in cleaned.chars() {
+        if c == ' ' && last_space {
+            continue;
+        }
+        last_space = c == ' ';
+        out.push(c);
+    }
+    let out = out.trim().to_string();
+    if out.chars().count() > MAX_EVIDENCE_CHARS {
+        let cut: String = out.chars().take(MAX_EVIDENCE_CHARS).collect();
+        return Some(format!("{cut}…"));
+    }
+    Some(out)
+}
+
+/// Byte offset in `to` of the character at byte `offset` in `from`. The two buffers hold the
+/// same characters in the same order but may encode some of them with different byte widths.
+fn same_char_offset(from: &str, to: &str, offset: usize) -> Option<usize> {
+    let idx = from.get(..offset)?.chars().count();
+    to.char_indices().nth(idx).map(|(i, _)| i)
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[derive(Debug, Default)]
@@ -545,7 +645,15 @@ fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityF
                    detail: &str| {
         for offset in offsets {
             let line_no = Some(line_number_at(src, offset));
-            push_finding(out, kind, rel_path, line_no, detail.to_string());
+            // `src` has string contents blanked; the evidence is read from `stripped`, which keeps
+            // them, at the same character position.
+            let evidence = (detail.starts_with("invokes `") || detail.starts_with("constructs `"))
+                .then(|| {
+                    let at = same_char_offset(src, &stripped, offset)?;
+                    call_evidence(&stripped, at)
+                })
+                .flatten();
+            push_finding_with(out, kind, rel_path, line_no, detail.to_string(), evidence);
         }
     };
 
@@ -768,12 +876,13 @@ fn audit_js_source(source: &str, rel_path: &Path, findings: &mut Vec<CapabilityF
 
     file_findings.sort_by_key(|f| f.line.unwrap_or(usize::MAX));
     for finding in file_findings {
-        push_finding(
+        push_finding_with(
             findings,
             finding.kind,
             &finding.file,
             finding.line,
             finding.detail,
+            finding.evidence,
         );
     }
 }
@@ -2146,5 +2255,73 @@ export function matchIt(s) {
         let rel_prefix = Path::new("mods").join("safe-multi");
         let findings = audit_mod_dir(&tmp.path().join(&rel_prefix), &rel_prefix).expect("audit");
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    fn evidence_of(src: &str) -> Vec<(CapabilityKind, Option<String>)> {
+        let mut findings = Vec::new();
+        audit_js_source(src, Path::new("m.js"), &mut findings);
+        findings.into_iter().map(|f| (f.kind, f.evidence)).collect()
+    }
+
+    #[test]
+    fn evidence_shows_the_call_as_written() {
+        let got = evidence_of(
+            "import { exec } from \"herdr\";\nawait exec(\"git\", [\"status\", \"--porcelain\"]);\n\
+             fetch(\"https://api.example.com/v1?x=(1)\", { method: \"POST\" });\n",
+        );
+        assert!(got.contains(&(
+            CapabilityKind::Exec,
+            Some("exec(\"git\", [\"status\", \"--porcelain\"])".to_string())
+        )));
+        assert!(got.contains(&(
+            CapabilityKind::NetworkFetch,
+            Some("fetch(\"https://api.example.com/v1?x=(1)\", { method: \"POST\" })".to_string())
+        )));
+    }
+
+    #[test]
+    fn evidence_survives_multibyte_text_earlier_in_the_file() {
+        let got = evidence_of(
+            "import { exec } from \"herdr\";\nconst t = \"héllo — 日本語 🐑\";\nexec(\"ls\", [\"-la\"]);\n",
+        );
+        assert!(
+            got.contains(&(
+                CapabilityKind::Exec,
+                Some("exec(\"ls\", [\"-la\"])".to_string())
+            )),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn evidence_keeps_dynamic_arguments_visible_and_joins_lines() {
+        let got = evidence_of("import { exec } from \"herdr\";\nexec(\n  cmd,\n  args,\n);\n");
+        assert!(got.contains(&(CapabilityKind::Exec, Some("exec( cmd, args, )".to_string()))));
+    }
+
+    #[test]
+    fn evidence_strips_terminal_escapes_and_direction_overrides() {
+        let src = "import { exec } from \"herdr\";\nexec(\"a\u{1b}[2Jb\u{202e}c\");\n";
+        let got = evidence_of(src);
+        let ev = got
+            .iter()
+            .find_map(|(k, e)| {
+                if *k == CapabilityKind::Exec {
+                    e.clone()
+                } else {
+                    None
+                }
+            })
+            .expect("evidence");
+        assert!(!ev.contains('\u{1b}') && !ev.contains('\u{202e}'), "{ev:?}");
+    }
+
+    #[test]
+    fn evidence_is_capped_and_ignores_unbalanced_calls() {
+        let long = format!("exec(\"{}\");", "x".repeat(5000));
+        let ev = call_evidence(&long, 0);
+        assert!(ev.is_none() || ev.as_ref().unwrap().chars().count() <= MAX_EVIDENCE_CHARS + 1);
+        assert_eq!(call_evidence("exec(\"never closed", 0), None);
+        assert_eq!(call_evidence("exec;", 0), None);
     }
 }

@@ -87,6 +87,8 @@ Herdr natively encourages agent-driven installation (`herdr.dev/layouts/...`, `h
 5. **`keys.json` safety**: Previews proposed bindings, warns about opting out of Herdr default keymap upgrades, asks confirmation (or `--no-keys` to skip), never overwrites existing user bindings, backs up `keys.json`, and records added entries in `lock.toml` for clean removal.
 6. **Drift protection, updates & rollback**: Tracks SHA-256 digests in `lock.toml` (ignoring `jsconfig.json` and `*.d.ts`). `update` and `remove` refuse to clobber locally modified files unless `--force` is passed. Before every `update` or `--force`, Shepherd snapshots the previous files into `~/.cache/shepherd/backups/`, enabling `shepherd rollback <pkg>` and automatic rollback on failure.
 
+7. **Optional explanations (`src/explain.rs`)**: `inspect --explain` hands a prompt to a user-configured local command (`explain_command`, no shell, empty temp cwd, timeout, capped output). The package's code is untrusted: it only appears inside a per-run random boundary, and the answer is stripped of control and bidi characters, labelled AI-generated, and never alters the deterministic findings. `explain_allowed = false` in managed config disables it and cannot be overridden by the user.
+
 ---
 
 ## 7. Phased Implementation Roadmap

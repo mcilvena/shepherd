@@ -175,6 +175,26 @@ fn panel_only_installs_from_the_install_button() {
         "install() must only be reachable from the Install button: {}",
         calls[0]
     );
+    // Explaining (which sends code to the user's agent) is likewise one click, never automatic.
+    assert_eq!(
+        src.matches("\"--explain\"").count(),
+        1,
+        "the panel must have a single `--explain` call"
+    );
+    let ex_calls: Vec<&str> = src
+        .lines()
+        .filter(|l| l.contains("this.explain("))
+        .collect();
+    assert_eq!(
+        ex_calls.len(),
+        1,
+        "explain() must have a single caller: {ex_calls:?}"
+    );
+    assert!(
+        ex_calls[0].contains("\"do-explain\""),
+        "explain() must only be reachable from the Explain button: {}",
+        ex_calls[0]
+    );
     // No timers or key handlers may start it.
     for banned in [
         "on(\"submit\", (_e, cx) => this.install",
@@ -1265,6 +1285,89 @@ fn inspect_reports_how_a_mod_opens() {
             predicate::str::contains("How it opens")
                 .and(predicate::str::contains("needs a block in your layout")),
         );
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_explain_is_opt_in_and_runs_the_users_command() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("exec-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&src),
+            "--kind",
+            "mod",
+            "--name",
+            "runner",
+        ])
+        .assert()
+        .success();
+    write(
+        &src.join("mods").join("runner").join("main.js"),
+        "import { exec } from \"herdr\";\nexport async function go(){ await exec(\"git\", [\"status\"]); }\n",
+    );
+    commit_all(&src, "exec");
+
+    // Without --explain nothing extra happens, even when a command is configured.
+    env.cmd()
+        .args(["config", "set", "explain_command", "cat"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Explanation").not());
+
+    // With --explain the prompt reaches the command (here `cat` echoes it back).
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("AI-generated")
+                .and(predicate::str::contains("BEGIN UNTRUSTED"))
+                .and(predicate::str::contains("exec(\"git\", [\"status\"])")),
+        )
+        .stderr(predicate::str::contains("Asking `cat`"));
+
+    // --json carries the text and marks it as generated; machine context is opt-in.
+    let report = env.json(&["inspect", "--explain", path_arg(&src)]);
+    assert_eq!(report["explanation"]["ai_generated"], Value::from(true));
+    let text = report["explanation"]["text"].as_str().unwrap();
+    assert!(!text.contains("This person's machine"));
+    let with_ctx = env.json(&["inspect", "--explain", "--explain-context", path_arg(&src)]);
+    assert!(
+        with_ctx["explanation"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("This person's machine")
+    );
+
+    // A failing agent never hides the audit.
+    env.cmd()
+        .args(["config", "set", "explain_command", "false"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("exec"))
+        .stderr(predicate::str::contains("could not explain"));
+
+    // Unset: a clear error, not a silent skip.
+    env.cmd()
+        .args(["config", "unset", "explain_command"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["inspect", "--explain", path_arg(&src)])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("explain_command"));
 }
 
 #[test]
