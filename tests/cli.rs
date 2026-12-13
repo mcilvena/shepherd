@@ -1229,6 +1229,45 @@ fn inspect_resolves_default_repo_alias_and_ad_hoc_sources() {
 }
 
 #[test]
+fn inspect_reports_how_a_mod_opens() {
+    let env = TestEnv::new();
+    env.write_installed_json();
+    let src = env.root().join("companion-mod");
+    cargo_bin_cmd!("shepherd")
+        .args([
+            "repo-init",
+            path_arg(&src),
+            "--kind",
+            "mod",
+            "--name",
+            "companion",
+        ])
+        .assert()
+        .success();
+    write(
+        &src.join("mods").join("companion").join("mod.json"),
+        r#"{"place":"none","palette":[{"title":"Companion: Toggle","command":"companion.toggle"}]}"#,
+    );
+    commit_all(&src, "mod.json");
+
+    let report = env.json(&["inspect", path_arg(&src)]);
+    let launch = &report["launch"][0];
+    assert_eq!(launch["name"], Value::from("companion"));
+    assert_eq!(launch["place"], Value::from("none"));
+    assert_eq!(launch["overlay"], Value::from(false));
+    assert_eq!(launch["palette"][0], Value::from("Companion: Toggle"));
+
+    env.cmd()
+        .args(["inspect", path_arg(&src)])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("How it opens")
+                .and(predicate::str::contains("needs a block in your layout")),
+        );
+}
+
+#[test]
 fn inspect_bare_name_reports_ambiguity_and_unsynced_repos() {
     let env = TestEnv::new();
     let team_src = env.root().join("team-src");

@@ -20,6 +20,38 @@ import { exec, theme, checking, props } from "herdr";
 const REFRESH_MS = 60_000;
 const SEARCH_DEBOUNCE_MS = 300;
 const RISKY = new Set(["exec", "herdr_core", "network_fetch", "helper_script"]);
+// How a mod opens, from the `launch` data shepherd reads out of its mod.json.
+// The text and the prompt are built only from fixed words plus two validated fields (the package
+// name and `place`), never from package-supplied prose, so a package cannot write into a prompt the
+// user is about to paste into their agent.
+function openingInfo(audit) {
+  if (audit.kind !== "mod" || !NAME_RE.test(audit.name)) return null;
+  const m = (audit.launch ?? []).find((l) => l.name === audit.name) ?? (audit.launch ?? [])[0];
+  if (!m) return null;
+  const name = audit.name;
+  const place = ["right", "left", "top", "bottom"].includes(m.place) ? m.place : null;
+  const read = "Read ~/.config/herdr-app/AGENTS.md first.";
+  if (place) {
+    return {
+      text: `Appears on its own, docked on the ${place} of Herdr.`,
+      promptLabel: "If you can't see it",
+      prompt: `I installed the Herdr mod "${name}" with Shepherd. Its mod.json says it appears docked on the ${place}, but I can't see it. ${read} Run \`herdr-app status\` and look for load errors, then tell me why it isn't showing. Do not change my layout or any files until I agree.`,
+    };
+  }
+  if (m.overlay || m.palette_opens_mod) {
+    const title = (m.palette ?? [])[0];
+    return {
+      text: title ? `Opens as a popup. Open the command palette and search for “${title}”.` : "Opens as a popup from the command palette.",
+    };
+  }
+  if (m.link_handlers) return { text: "Opens links or files you click in a terminal. There is nothing to open by hand." };
+  return {
+    text: "Does not open on its own: it needs a block in your layout, or another mod that opens it. Its palette commands only work while it is on screen.",
+    promptLabel: "Ask your agent to add it to your layout",
+    prompt: `I installed the Herdr mod "${name}" with Shepherd. Its mod.json says place "none", so it only appears if a layout has a block for it. ${read} Find my active layout (\`herdr-app status\` names it; if it is a shipped layout, clone it first with layout.clone) and suggest where a block with content.mod = "${name}" would fit. If the mod's main.js says another mod opens it instead (a companion), tell me which one rather than adding a block. After I agree: back up the layout file, add only that block, change nothing else, and tell me how to undo it.`,
+  };
+}
+
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._\-:/@+~]{0,299}$/;
 const SHA_RE = /^[0-9a-f]{7,64}$/;
@@ -54,6 +86,7 @@ const DEMO_AUDIT = {
   error_count: 0,
   issues: [],
   capabilities: ["exec", "filesystem"],
+  launch: [{ name: "better-changes", place: "none", overlay: false, palette_opens_mod: false, palette: ["Git: Refresh"], link_handlers: false }],
   findings: [
     { kind: "exec", file: "better-changes/mods/better-changes/git/repository.js", line: 63, detail: "invokes `exec()`" },
     { kind: "filesystem", file: "better-changes/mods/better-changes/file-icons.js", line: 48, detail: "invokes `readTextFile()`" },
@@ -76,6 +109,7 @@ export default class ShepherdPanel extends View {
     this.browsing = false;
     this.searchSeq = 0;
 
+    this.copied = null; // the prompt text last copied, to show "Copied"
     this.removal = null; // { name, stage: "confirm"|"removing"|"error", error }
     this.detail = null; // { spec, title, stage, audit, error, result }
     this.search = null;
@@ -94,6 +128,10 @@ export default class ShepherdPanel extends View {
       this.report = DEMO_STATUS;
       this.browse = DEMO_BROWSE;
       if (props()?.view === "browse") this.tab = "browse";
+      if (props()?.view === "done") {
+        this.tab = "browse";
+        this.detail = { spec: DEMO_BROWSE.results[0].spec, title: "better-changes", stage: "done", audit: DEMO_AUDIT, result: {} };
+      }
       if (props()?.view === "detail") {
         this.tab = "browse";
         this.detail = { spec: DEMO_BROWSE.results[0].spec, title: "better-changes", stage: "audit", audit: DEMO_AUDIT };
@@ -291,6 +329,16 @@ export default class ShepherdPanel extends View {
     });
   }
 
+  // A suggested prompt to paste into an agent. Copying only writes the clipboard.
+  promptBox(t, info) {
+    const copied = this.copied === info.prompt;
+    return v_flex().gap(6).p(10).rounded(6).border(1).border_color(t.border)
+      .child(div().text_size(12).font_semibold().text_color(t.foreground).child(info.promptLabel))
+      .child(div().text_size(12).text_color(t.muted).child(info.prompt))
+      .child(h_flex().child(this.button(t, "copy-prompt", copied ? "Copied ✓" : "Copy prompt",
+        (cx) => { cx.write_to_clipboard(info.prompt); this.copied = info.prompt; cx.notify(); })));
+  }
+
   // ---- UI pieces ---------------------------------------------------------------------------
 
   badge(t, text, color) {
@@ -473,7 +521,8 @@ export default class ShepherdPanel extends View {
         .child(div().text_size(12).text_color(t.muted).child(
           d.audit.kind === "layout"
             ? `Switch to it with: herdr-app do layout.switch --name ${d.audit.name}`
-            : "Open it from the command palette, or restart Herdr if it does not appear."))
+            : (openingInfo(d.audit)?.text ?? "Open it from the command palette, or restart Herdr if it does not appear.")))
+        .when(Boolean(openingInfo(d.audit)?.prompt), (el) => el.child(this.promptBox(t, openingInfo(d.audit))))
         .when(Boolean(note), (el) => el.child(div().text_size(12).text_color(t.accent).child(note)))
         .child(h_flex().child(this.button(t, "done-back", "Back to results", back)));
     } else {
@@ -560,6 +609,8 @@ export default class ShepherdPanel extends View {
           .child(this.badge(t, a.kind, t.muted)))
         .child(div().text_size(12).text_color(t.muted).child(`${a.repo} @ ${short(a.commit_sha)}`)))
       .when(Boolean(a.recipe_summary), (el) => el.child(div().text_size(12).text_color(t.muted).child(a.recipe_summary)))
+      .when(Boolean(openingInfo(a)), (el) => el.child(div().text_size(12).text_color(t.muted)
+        .child(`How it opens: ${openingInfo(a).text}`)))
       .child(riskBox)
       .when((a.issues ?? []).length > 0, (el) => el.child(v_flex().gap(3)
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child("Validation"))

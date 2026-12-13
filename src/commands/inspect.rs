@@ -19,6 +19,7 @@ use crate::error::Result;
 use crate::git::GitClient;
 use crate::herdr::ShippedInventory;
 use crate::model::{CapabilityFinding, CapabilityKind, DiscoveredPackage, PackageKind};
+use crate::modinfo::{self, ModLaunch};
 use crate::paths::AppPaths;
 use crate::style;
 
@@ -69,6 +70,8 @@ pub struct InspectReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_summary: Option<String>,
     pub layout_mod_refs: Vec<LayoutModRef>,
+    /// How each bundled mod appears in Herdr (from its `mod.json`).
+    pub launch: Vec<ModLaunch>,
     pub issues: Vec<ValidationIssue>,
     pub error_count: usize,
     pub warning_count: usize,
@@ -148,6 +151,7 @@ fn build_report(
         preview_file: pkg.preview_file.clone(),
         recipe_summary,
         layout_mod_refs,
+        launch: modinfo::read_mod_launches(root, &pkg.mod_dirs),
         issues,
         error_count,
         warning_count,
@@ -271,6 +275,17 @@ fn print_human(report: &InspectReport) {
     );
     if let Some(summary) = &report.recipe_summary {
         println!("{}  {summary}", style::dim("Summary:"));
+    }
+
+    if !report.launch.is_empty() {
+        println!("{}", style::bold("How it opens:"));
+        for m in &report.launch {
+            println!(
+                "  {}  {}",
+                style::dim(format!("{}:", m.name)),
+                modinfo::describe(m)
+            );
+        }
     }
 
     println!("{}", style::bold("Files:"));
